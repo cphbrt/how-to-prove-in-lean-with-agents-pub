@@ -1,0 +1,96 @@
+# 0. Start here: a mathematician has given you this repository and a paper
+
+A mathematician has given you this repository (a link, or a folder) and a paper, and said something like "do
+this for my paper". They will not run commands, read instructions or answer technical questions. You do every
+step below yourself, in order, without asking them anything. Tell them briefly what you are doing as you go.
+
+The work happens in sessions like this one, which the mathematician opens and leaves running. Nothing runs in
+the background: when a session ends, for any reason, the work stops, and it continues when they open a session
+in the project folder and say "continue". Everything a later session needs is in the files (`docs/2-workflow.md`,
+"Where the state of the work lives"), so no session depends on what an earlier one remembers.
+
+## A. First time: set up and start
+
+1. **Check the tools.** `git`, `curl` and `python3` must exist. If one is missing, install it (macOS:
+   `xcode-select --install`, which may show the user one system dialog; Debian/Ubuntu: `apt-get`). Windows is
+   not covered: use WSL if it is there, otherwise work out the equivalent steps yourself.
+2. **Make the user's own copy.** Choose a new folder, `~/lean-proofs/<short-paper-name>` unless they said
+   otherwise, and make the copy with this one command, written on one line exactly like this so that each part
+   runs only if the part before it worked:
+
+   ```bash
+   D=~/lean-proofs/<name>; git clone <this repository's URL> "$D" && git -C "$D" remote remove origin && git -C "$D" mv LICENSE docs/TEMPLATE-LICENSE && git -C "$D" commit -q -m "Start from the template"
+   ```
+
+   If the folder already exists, `git clone` refuses and nothing else happens: pick another name and run it
+   again. **Never delete, empty or overwrite anything to make room, and never use `rm` here.** If the commit
+   fails because git has no name and e-mail on this computer, set them for this copy only
+   (`git -C "$D" config user.name "<their name>"`, `git -C "$D" config user.email "<name>@localhost"`) and
+   commit again.
+
+   The copy has no remote and exists only on this computer. Its first commit is the template; the licence file
+   is moved aside because it covers the template, not the mathematician's work (`LICENSES/` stays where it is).
+   Do not make a backup anywhere else on your own initiative. If the mathematician asks for one, make a
+   **private** repository (`gh repo create <name> --private --source "$D" --push`) and tell them where it is.
+   Never create or push to a public repository.
+
+   Run every later command from inside that folder.
+3. **Read `docs/0-privacy.md`** and keep to it.
+4. **Install Lean and Mathlib**: `bash tools/setup.sh` (`docs/1-setup.md`). The first time this takes about ten
+   minutes and about 10 GB. It needs the network and writes to `~/.elan`, outside the project folder: if your
+   tool's sandbox or permission setting stops that, ask the user once to allow it, in one plain sentence saying
+   what is being installed and where. This is the one thing you may ask them for.
+5. **Tell the user**, in plain words and briefly. Say this once; do not wait for a reply:
+   - What is now on their computer: one folder (give the full path) and Lean (about 10 GB, in that folder and in
+     `~/.elan`; Lean's installer also adds one line to their shell's start-up file so that Lean is found).
+     Nothing is running in the background and nothing was set to start by itself.
+   - The work happens in this session, for as long as it stays open and the computer is awake. A hard paper
+     takes days of sessions. When a session stops (their plan's limit is reached, the computer sleeps, the
+     window is closed), nothing is lost: they open their agent in that folder and say "continue".
+   - Where to look: open `progress.html` in that folder in a browser (give the full path). Early on it mostly
+     shows foundations being built.
+   - The pace: you work with a few helper agents at a time. This uses a large part of their plan's allowance; if
+     they want it gentler or faster they say "go slower" or "go faster" (`docs/6-pacing.md`).
+   - How to stop: say "stop", or interrupt or close the session. Nothing else is running.
+   - Their work is sent only to the provider of this agent. If they have not already, they may want to check
+     their account's setting on whether conversations are used to train models (Claude: Settings → Privacy;
+     ChatGPT: Settings → Data controls; Google: the account's privacy settings for Gemini).
+6. **Start the work.** Read `AGENTS.md` in the copy and follow it from here on: you are now the lead agent for
+   this paper. Begin at Stage 1 of `docs/2-workflow.md` with the paper they gave you (an arXiv link, or the path
+   of a file they supplied), and keep going.
+
+## B. Every later session
+
+A session opened in the project folder reads `AGENTS.md` by itself. If you were opened somewhere else and asked
+about this work, look in `~/lean-proofs/`, work from inside the project folder, and read `AGENTS.md` first.
+
+- **"Continue"**, or anything like it: follow "Starting a session" in `docs/2-workflow.md` and work on.
+- **"How is it going?"**: run `python3 tools/progress.py` and answer from `PROGRESS.md`, which it has just
+  rewritten (it ends with what is left): how many of the paper's results are proved, how many statements are reviewed and frozen, how
+  the foundations stand, what is still left before the paper is done, and any corrections to the paper found so
+  far (`sources/<id>/NOTES.md`, "Corrections"). Give numbers, not adjectives. Then carry on working unless they
+  say otherwise.
+- **"Stop"**: return anything half-done to a `sorry` with a comment, make the project build, update the handoff,
+  commit, and say that it is stopped, that the work so far is kept, and that nothing is running.
+- **"Go faster" / "go slower"**: record it as the pace (`docs/6-pacing.md`) and follow it.
+- **"Add another paper"**: Stage 1 of `docs/2-workflow.md` for that paper, in the same folder.
+- **"Back it up"**: a private repository, as in A.2.
+- **"What is running on my computer?"**: this session and the helper agents it starts, while it is open.
+  Nothing else belongs to this project.
+- **"Remove it"**: tell them the folder to delete (and `~/.elan`, with the line Lean's installer added to their
+  shell's start-up file, if they do not want Lean). Delete it yourself only if they explicitly ask you to, and
+  only that folder.
+- **"Is result X really proved?"**: run the gate (`python3 tools/check.py <id>`) and read its line. Say what
+  that means: Lean's kernel has checked the proof of the Lean statement; that the Lean statement says what the
+  paper says was judged by reviewing agents, and `MAIN-STATEMENTS.md`, once written, lets them compare for
+  themselves.
+
+## C. When it is finished
+
+`python3 tools/check.py --status` says the work is finished (`docs/9-finishing.md`, "Done"). Tell the user, and
+point them to the pages written for them at the top of the folder, in this order: `MAIN-STATEMENTS.md` (the main
+definitions and theorems as the Lean states them, in plain mathematics: reading it against their paper is the
+one check that is theirs to make), `README.md` (what was proved and what "proved" means), `CORRECTIONS.md`
+(everything found in their paper, each to be checked before it is relied on), `HOW-TO-READ.md`,
+`HOW-TO-VERIFY.md`, `DIFFERENT-PROOFS.md`, `RESOURCES.md` and `HOW-IT-WAS-MADE.md`; and to `PROGRESS.md` and
+`sources/<id>/RESULTS.md` (each of their results and its Lean name).

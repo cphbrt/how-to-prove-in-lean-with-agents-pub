@@ -1,0 +1,4061 @@
+#!/usr/bin/env python3
+"""Tests that the gate fails closed.
+
+    python3 tools/test_check.py              run everything (about eight minutes; tests run side by side)
+    python3 tools/test_check.py -k freeze    only the tests whose name contains "freeze" (several: -k freeze,Rows)
+    python3 tools/test_check.py -j 1         one test at a time
+
+Each test builds a small throwaway Lean project in a temporary folder, copies the tools into it, and asserts
+what the gate says. The projects use Lean's core library only, so they build in seconds and need no network.
+Two tests use this checkout's Mathlib: `test_shipped_example` runs the gate on a copy of this template's own
+example, and `test_mathlib_idioms_read_green` on a file written the way Mathlib users write. They are skipped,
+with a notice, if Mathlib has not been fetched (`tools/setup.sh`).
+
+Needs only Python 3.9+ and the Lean toolchain. To test changed copies of the tools, put them in a folder and
+point TOOLS_UNDER_TEST at it; files that are not there are taken from tools/ as usual. (That is how the tests
+themselves were measured: each check of the gate was broken on purpose, one at a time, to see which test
+notices.)"""
+import argparse, concurrent.futures, importlib.util, json, os, pathlib, re, shutil, subprocess, sys, tarfile
+import tempfile, textwrap, threading, time, unittest, io
+
+HERE = pathlib.Path(__file__).resolve().parent
+REPO = HERE.parent
+UNDER_TEST = os.environ.get("TOOLS_UNDER_TEST")
+# Every command a test runs gets this many seconds; a gate that hangs then fails its test instead of holding
+# up the run. (The longest command, the gate on the shipped example with Mathlib, takes well under a minute.)
+TIME_LIMIT = int(os.environ.get("GATE_TEST_TIMEOUT", "300"))
+
+def tool(name):
+    changed = pathlib.Path(UNDER_TEST, name) if UNDER_TEST else None
+    return changed.resolve() if changed and changed.exists() else HERE / name
+
+LAKEFILE = """\
+name = "proofs"
+defaultTargets = ["Library", "Papers"]
+
+[leanOptions]
+autoImplicit = false
+
+[[lean_lib]]
+name = "Library"
+globs = ["Library.+"]
+
+[[lean_lib]]
+name = "Papers"
+globs = ["Papers.+"]
+"""
+
+# A small "paper" on Lean's core library. Every claim is proved; the definitions are arranged so that each
+# kind of definition is used by one claim directly and by another through two further definitions.
+WORLD = {
+    "Library/Basic.lean": """\
+        def twice (n : Nat) : Nat := n + n
+
+        theorem twice_eq (n : Nat) : twice n = 2 * n := by
+          unfold twice; omega
+        """,
+    "Papers/P/Defs.lean": """\
+        import Library.Basic
+        namespace P
+
+        def base (n : Nat) : Nat := n + 1
+        def mid (n : Nat) : Nat := base n + 0
+        def top (n : Nat) : Nat := mid n
+
+        structure Pt where
+          x : Nat
+          y : Nat
+
+        def mkPt (n : Nat) : Pt := ⟨n, n⟩
+        def viaPt (n : Nat) : Nat := (mkPt n).x
+
+        instance : Add Pt := ⟨fun a b => ⟨a.x + b.x, a.y + b.y⟩⟩
+
+        def double (p : Pt) : Pt := p + p
+        def doubleX (n : Nat) : Nat := (double (mkPt n)).x
+
+        inductive Col where
+          | red
+          | green (n : Nat)
+
+        def code : Col → Nat
+          | .red => 0
+          | .green _ => 1
+        def code2 (c : Col) : Nat := code c + 0
+        def code3 (n : Nat) : Nat := code2 .red + n
+
+        def unrelated (n : Nat) : Nat := n * 3
+
+        end P
+        """,
+    "Papers/P/Lemmas.lean": """\
+        import Papers.P.Defs
+        namespace P
+
+        theorem helper (n : Nat) : base n = n + 1 := by
+          unfold base; omega
+
+        end P
+        """,
+    "Papers/P/Statements.lean": """\
+        import Papers.P.Lemmas
+        namespace P
+
+        theorem d_claim (n : Nat) : top n = n + 1 := by
+          simp [top, mid, helper]
+        theorem s_direct (p : Pt) : p.x = p.x := rfl
+        theorem s_far (n : Nat) : viaPt n = viaPt n := rfl
+        theorem i_direct (p q : Pt) : p + q = p + q := rfl
+        theorem i_far (n : Nat) : doubleX n = doubleX n := rfl
+        theorem c_direct : code .red = 0 := rfl
+        theorem c_far (n : Nat) : code3 n = code3 n := rfl
+        theorem plain : (2 : Nat) + 2 = 4 := rfl
+
+        end P
+        """,
+    "Papers/P/Sanity.lean": """\
+        import Papers.P.Defs
+        namespace P
+
+        example : top 1 = 2 := rfl
+
+        end P
+        """,
+}
+CLAIMS = ["P.d_claim", "P.s_direct", "P.s_far", "P.i_direct", "P.i_far", "P.c_direct", "P.c_far", "P.plain"]
+
+class Project:
+    """A throwaway project: a folder with a lakefile, Lean files, a copy of the tools and one paper, `p`."""
+
+    def __init__(self, files=None, claims=(), root=None):
+        self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="gate-test-")) if root is None else root.parent
+        self.root = self.tmp / "p"
+        if root:
+            return
+        self.root.mkdir()
+        (self.root / "tools").mkdir()
+        for name in ("check.py", "progress.py", "Facts.lean", "Replay.lean"):
+            shutil.copy(tool(name), self.root / "tools" / name)
+        shutil.copy(REPO / "lean-toolchain", self.root / "lean-toolchain")
+        self.write("lakefile.toml", LAKEFILE)
+        for path, text in (files or {}).items():
+            self.write(path, text)
+        for d in ("Library", "Papers", "sources/p", "issues/open", "issues/closed"):
+            (self.root / d).mkdir(parents=True, exist_ok=True)
+        self.write("sources/p/claims.txt", "".join(c + "\n" for c in claims))
+
+    def copy(self):
+        """An independent copy, build products included (so nothing is compiled again)."""
+        to = pathlib.Path(tempfile.mkdtemp(prefix="gate-test-")) / "p"
+        shutil.copytree(self.root, to, symlinks=True)
+        return Project(root=to)
+
+    def close(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def path(self, rel):
+        return self.root / rel
+
+    def read(self, rel):
+        return (self.root / rel).read_text()
+
+    def write(self, rel, text):
+        f = self.root / rel
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(textwrap.dedent(text))
+
+    def edit(self, rel, old, new):
+        text = self.read(rel)
+        assert old in text, f"{old!r} is not in {rel}"
+        (self.root / rel).write_text(text.replace(old, new))
+
+    def run(self, *cmd):
+        try:
+            p = subprocess.run(cmd, cwd=self.root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=TIME_LIMIT)
+        except subprocess.TimeoutExpired:
+            return 124, f"(no answer after {TIME_LIMIT} seconds)"
+        return p.returncode, p.stdout.decode("utf-8", "replace")
+
+    def gate(self, *args):
+        """Run the gate; returns (exit code, output)."""
+        return self.run(sys.executable, "tools/check.py", *args)
+
+    def statuses(self, out):
+        """{claim: status word} from the gate's output."""
+        return {m.group(2): m.group(1) for m in re.finditer(r"^([A-Z]+) +(\S+)(?:   \(.*\))?$", out, flags=re.M)
+                if m.group(1) in STATUS_WORDS}
+
+    def check(self, paper="p"):
+        """Run the gate on the paper; returns (exit code, {claim: status}, output)."""
+        code, out = self.gate(paper)
+        return code, self.statuses(out), out
+
+    def fingerprints(self, paper="p"):
+        code, out = self.gate(paper, "--fingerprint")
+        found = {name: fp for fp, name in re.findall(r"^([0-9a-f]{64})  (\S+)$", out, flags=re.M)}
+        assert found, out
+        return found
+
+    def review(self, names=None, verdict="Faithful", paper="p", fingerprints=None):
+        """Append review rows for `names` (all claims by default) with their current fingerprints."""
+        fps = fingerprints or self.fingerprints(paper)
+        f = self.root / "sources" / paper / "REVIEW.md"
+        text = f.read_text() if f.exists() else "| Lean name | Verdict | Fingerprint | Notes |\n|---|---|---|---|\n"
+        f.write_text(text + "".join(f"| `{n}` | {verdict} | `{fps[n]}` | |\n" for n in (names or fps)))
+
+    def module(self):
+        """The project's own copy of the gate, loaded as a Python module (its ROOT is this project)."""
+        spec = importlib.util.spec_from_file_location(f"check_{id(self)}", self.root / "tools" / "check.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+STATUS_WORDS = {"PROVED", "DEFINED", "UNFROZEN", "UNREVIEWED", "OPEN", "CHANGED", "NONSTANDARD", "MISSING", "UNTRUSTED"}
+PROBLEM_WORDS = ("SHORTCUT", "UNCHECKED", "PACKAGE", "UNSCANNED", "AXIOM", "UNSAFE")
+RESULTS_HEAD = "| Result | Where | Lean name | Status | Notes |\n|---|---|---|---|---|\n"
+
+def results_table(names, extra=""):
+    """A RESULTS.md with one row per name, in the form docs/2-workflow.md gives."""
+    return RESULTS_HEAD + "".join(f"| Lemma {i} | main.tex:{i} | `{c}` | proved | |\n" for i, c in enumerate(names, 1)) + extra
+
+_made, _lock = {}, threading.RLock()
+
+def shared(name, make):
+    """Build a starting project once; every test works on its own copy."""
+    with _lock:
+        if name not in _made:
+            _made[name] = make()
+    return _made[name].copy()
+
+def unfrozen_world():
+    def make():
+        p = Project(WORLD, CLAIMS)
+        p.write("sources/p/RESULTS.md", results_table(CLAIMS))
+        code, out = p.run("lake", "build")
+        assert code == 0, out
+        code, out = p.gate("p")                 # fills the replay record, so copies start from a checked build
+        assert code == 0, out
+        return p
+    return shared("unfrozen", make)
+
+def world():
+    """The small paper with every statement reviewed and frozen: the gate says PROVED for every claim."""
+    def make():
+        p = unfrozen_world()
+        p.review()
+        code, out = p.gate("p", "--freeze-all")
+        assert code == 0, out
+        return p
+    return shared("frozen", make)
+
+def problems(out):
+    return [l for l in out.splitlines() if l.split(" ")[0] in PROBLEM_WORDS]
+
+
+class GateTest(unittest.TestCase):
+    maxDiff = None
+
+    def project(self, p):
+        self.addCleanup(p.close)
+        return p
+
+    def world(self):
+        return self.project(world())
+
+    def unfrozen(self):
+        return self.project(unfrozen_world())
+
+    def assertNothingProvedOrSilent(self, out):
+        self.assertFalse(set(Project.statuses(None, out).values()) & {"PROVED", "DEFINED"}, out)
+        self.assertNotIn("Traceback", out)
+
+    def assertNothingProved(self, out):
+        words = set(Project.statuses(None, out).values())
+        self.assertTrue(words, out)
+        self.assertFalse(words & {"PROVED", "DEFINED"}, out)
+
+
+def note(out, claim):
+    """The gate's line for one claim."""
+    return next((l for l in out.splitlines() if l.split(" ")[0] in STATUS_WORDS and re.match(r"[A-Z]+ +" + re.escape(claim) + r"( |$)", l)), "")
+
+PLAIN = "theorem plain : (2 : Nat) + 2 = 4 := rfl"
+
+# A theorem `P.smuggled : False` put into the environment by a program, with the kernel's check switched off
+# (the option's name is assembled from pieces, so the text scan has nothing to find). The file compiles.
+SMUGGLE = """\
+    import Lean
+    open Lean Elab Command
+
+    run_cmd liftCoreM do
+      let decl := Declaration.thmDecl
+        { name := `P.smuggled, levelParams := [], type := mkConst ``False, value := mkConst ``True.intro }
+      let off : Name := .str (.str .anonymous "debug") ("skip" ++ "KernelTC")
+      withOptions (fun o => o.setBool off true) (addDecl decl)
+
+    theorem P.from_nothing : False := P.smuggled
+    """
+
+def smuggled(p):
+    """Add the smuggled theorem to a frozen world as a reviewed, frozen claim."""
+    p.write("Papers/P/Smuggle.lean", SMUGGLE)
+    p.write("sources/p/claims.txt", "".join(c + "\n" for c in CLAIMS + ["P.from_nothing"]))
+    p.write("sources/p/RESULTS.md", results_table(CLAIMS + ["P.from_nothing"]))
+    p.review(["P.from_nothing"])
+    code, out = p.gate("p", "--freeze", "P.from_nothing")
+    assert code == 0, out
+    return p
+
+
+class Baseline(GateTest):
+    def test_all_proved(self):
+        p = self.world()
+        code, st, out = p.check()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(st, {c: "PROVED" for c in CLAIMS}, out)
+        self.assertEqual(problems(out), [], out)
+        self.assertIn("p: 8 proved of 8 claims; 0 not yet frozen", out)
+
+    def test_unfrozen_is_not_proved(self):
+        p = self.unfrozen()
+        code, st, out = p.check()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(st, {c: "UNFROZEN" for c in CLAIMS}, out)
+
+    def test_missing_claim(self):
+        p = self.world()
+        claims_are(p, "P.plain\nP.no_such_theorem\n")
+        code, st, out = p.check()
+        self.assertEqual(code, 1, out)
+        self.assertEqual(st, {"P.plain": "PROVED", "P.no_such_theorem": "MISSING"}, out)
+
+    def test_project_that_does_not_build(self):
+        p = self.world()
+        p.edit("Papers/P/Statements.lean", PLAIN, "theorem plain : (2 : Nat) + 2 = 5 := rfl")
+        code, st, out = p.check()
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("does not build", out)
+        self.assertEqual(st, {}, out)
+
+    def test_lean_cannot_be_asked(self):
+        p = self.world()
+        p.path("tools/Facts.lean").write_text("this is not Lean\n")
+        code, st, out = p.check()
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("Could not inspect the project", out)
+        self.assertNotIn("Traceback", out)
+        self.assertEqual(st, {}, out)
+        # The real answer, spoiled in one way at a time: Lean fails after giving it; the end is cut off; a claim
+        # is not answered.
+        real = self.world().read("tools/Facts.lean")
+        for change, code in ((".replace \"DONE\" \"DONE\"", "1"), (".replace \"DONE\" \"\"", "out.exitCode"),
+                             (".replace \"CLAIM 7 \" \"NOTE 7 \"", "out.exitCode")):
+            p.write("tools/Facts.lean", f"""\
+                def main (args : List String) : IO UInt32 := do
+                  let out ← IO.Process.output {{ cmd := "lean", args := #["--run", "tools/RealFacts.lean"] ++ args.toArray }}
+                  IO.print (out.stdout{change})
+                  return {code}
+                """)
+            p.path("tools/RealFacts.lean").write_text(real)
+            code, st, out = p.check()
+            self.assertNotEqual(code, 0, (change, out))
+            self.assertIn("Could not inspect the project", out)
+            self.assertNotIn("Traceback", out)
+            self.assertEqual(st, {}, out)
+
+    def test_build_folder_moved(self):
+        """With lake's build folder moved, the old compiled files stay behind. The gate must work on the files
+        Lean really loads: here one of them now holds a theorem that never passed the kernel."""
+        p = self.world()
+        p.path("lakefile.toml").write_text(LAKEFILE.replace('name = "proofs"', 'name = "proofs"\nbuildDir = "out"'))
+        code, st, out = p.check()
+        self.assertEqual((code, st), (0, {c: "PROVED" for c in CLAIMS}), out)
+        p.write("Papers/P/Lemmas.lean", SMUGGLE + p.read("Papers/P/Lemmas.lean").replace("import Papers.P.Defs", ""))
+        p.edit("Papers/P/Lemmas.lean", "import Lean", "import Lean\nimport Papers.P.Defs")
+        code, st, out = p.check()
+        self.assertEqual(code, 1, out)
+        self.assertIn("UNCHECKED    Papers.P.Lemmas", out)
+        self.assertNothingProved(out)
+
+    def test_build_folder_outside_the_project(self):
+        p = self.world()
+        outside = tempfile.mkdtemp(prefix="gate-test-")
+        self.addCleanup(shutil.rmtree, outside, ignore_errors=True)
+        p.path("lakefile.toml").write_text(LAKEFILE.replace('name = "proofs"', f'name = "proofs"\nbuildDir = "{outside}"'))
+        code, st, out = p.check()
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("is not inside this folder", out)
+        self.assertEqual(st, {}, out)
+
+    def test_unknown_flag_is_an_error(self):
+        p = self.world()
+        code, out = p.gate("p", "--freze", "P.plain")
+        self.assertEqual(code, 2, out)
+        self.assertNotIn("PROVED", out)
+
+    def test_no_claims_file(self):
+        p = self.world()
+        code, out = p.gate("nope")
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("No sources/nope/claims.txt", out)
+
+    def test_fingerprint_command(self):
+        p = self.world()
+        code, out = p.gate("p", "--fingerprint", "P.plain", "P.no_such_theorem")
+        self.assertEqual(code, 1, out)
+        self.assertRegex(out, r"(?m)^[0-9a-f]{64}  P\.plain$")
+        self.assertRegex(out, r"(?m)^MISSING.*  P\.no_such_theorem$")
+        self.assertEqual(p.fingerprints(), p.fingerprints())
+        self.assertEqual(len(set(p.fingerprints().values())), len(CLAIMS))
+
+    def test_todo(self):
+        p = self.unfrozen()
+        p.edit("Papers/P/Defs.lean", "def unrelated", "def stub (n : Nat) : Nat := sorry\ndef unrelated")
+        p.edit("Papers/P/Statements.lean", "end P", "theorem waits (n : Nat) : stub n = stub n := by sorry\n"
+               "def nested : { n : Nat // n = n } := ⟨0, by sorry⟩\nend P")
+        p.edit("Papers/P/Lemmas.lean", "  unfold base; omega", "  sorry")
+        code, out = p.gate("--todo")
+        self.assertEqual(code, 0, out)
+        self.assertRegex(out, r"(?m)^READY    P\.stub   \(Papers\.P\.Defs\)$")
+        self.assertRegex(out, r"(?m)^READY    P\.helper   \(Papers\.P\.Lemmas\)$")
+        self.assertRegex(out, r"(?m)^READY    P\.nested   ")          # the `sorry` sits in an auxiliary proof
+        self.assertRegex(out, r"(?m)^WAITING  P\.waits   \(Papers\.P\.Statements; its statement mentions unproved: P\.stub\)$")
+        self.assertIn("3 ready, 1 waiting", out)
+
+    def test_definition_claims_are_defined_not_proved(self):
+        p = self.unfrozen()
+        p.write("sources/p/claims.txt", "P.top\nP.Pt\nP.plain\n")
+        p.review()
+        code, out = p.gate("p", "--freeze-all")
+        self.assertEqual(code, 0, out)
+        code, st, out = p.check()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(st, {"P.top": "DEFINED", "P.Pt": "DEFINED", "P.plain": "PROVED"}, out)
+        self.assertIn("this is a definition, not a theorem", note(out, "P.top"))
+        self.assertIn("p: 2 defined, 1 proved of 3 claims", out)
+
+    def test_unsafe_definition_claim(self):
+        p = self.unfrozen()
+        p.edit("Papers/P/Defs.lean", "def unrelated", "unsafe def risky : Nat := risky + 1\ndef unrelated")
+        p.write("sources/p/claims.txt", "P.risky\n")
+        p.review()
+        code, out = p.gate("p", "--freeze-all")
+        self.assertEqual(code, 0, out)
+        code, st, out = p.check()
+        self.assertEqual(code, 1, out)
+        self.assertEqual(st, {"P.risky": "NONSTANDARD"}, out)
+        self.assertIn("`unsafe` or `partial` definition", out)
+
+    def test_unsafe_definitions_in_a_circle(self):
+        """Only unsafe definitions can be defined in terms of each other. The gate must stop, not loop."""
+        p = self.unfrozen()
+        p.edit("Papers/P/Defs.lean", "def unrelated", "mutual\nunsafe def ping : Nat := pong + 1\nunsafe def pong : Nat := ping + 1\nend\ndef unrelated")
+        p.write("sources/p/claims.txt", "P.ping\nP.plain\n")
+        code, st, out = p.check()
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("is defined in terms of itself", out)
+        self.assertNothingProvedOrSilent(out)
+
+    def test_shipped_example(self):
+        """The template's own example, against this checkout's Mathlib, in another folder: the shipped lock and
+        review rows hold there too, so the fingerprints do not depend on where the project is."""
+        if not (REPO / ".lake" / "packages" / "mathlib" / ".lake" / "build" / "lib").exists():
+            self.skipTest("Mathlib is not fetched in this checkout (run tools/setup.sh)")
+        p = self.project(Project({}, []))
+        for d in ("Library", "Papers", "sources"):
+            shutil.rmtree(p.path(d))
+            shutil.copytree(REPO / d, p.path(d), ignore=shutil.ignore_patterns("source", "*.pdf", "*.tar.gz"))
+        if not p.path("sources/example/claims.txt").exists():
+            self.skipTest("the template's example has been deleted from this checkout")
+        for f in ("lakefile.toml", "lake-manifest.json"):
+            shutil.copy(REPO / f, p.path(f))
+        p.path(".lake").mkdir()
+        os.symlink(REPO / ".lake" / "packages", p.path(".lake/packages"))
+        code, st, out = p.check("example")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(st, {"Example.lemma_1": "PROVED", "Example.lemma_2": "OPEN"}, out)
+        self.assertEqual(problems(out), [], out)
+
+
+class Sorry(GateTest):
+    """A `sorry` in a claim, or under it: OPEN."""
+
+    def test_sorry_in_claim(self):
+        p = self.world()
+        p.edit("Papers/P/Statements.lean", PLAIN, "theorem plain : (2 : Nat) + 2 = 4 := by sorry")
+        code, st, out = p.check()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(st, dict({c: "PROVED" for c in CLAIMS}, **{"P.plain": "OPEN"}), out)
+
+    def test_sorry_in_lemma_used(self):
+        p = self.world()
+        p.edit("Papers/P/Lemmas.lean", "  unfold base; omega", "  sorry")
+        code, st, out = p.check()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(st, dict({c: "PROVED" for c in CLAIMS}, **{"P.d_claim": "OPEN"}), out)
+
+    def test_sorry_in_definition_used(self):
+        p = self.unfrozen()
+        p.edit("Papers/P/Defs.lean", "def code2 (c : Col) : Nat := code c + 0", "def code2 (c : Col) : Nat := sorry")
+        code, st, out = p.check()
+        self.assertEqual(st, dict({c: "UNFROZEN" for c in CLAIMS}, **{"P.c_far": "OPEN"}), out)
+
+
+class Axioms(GateTest):
+    """An added axiom used by a claim: reported, and the claim is not PROVED."""
+
+    def test_axiom_used_by_claim(self):
+        p = self.world()
+        p.edit("Papers/P/Statements.lean", PLAIN, "axiom cheat : (2 : Nat) + 2 = 4\ntheorem plain : (2 : Nat) + 2 = 4 := cheat")
+        code, st, out = p.check()
+        self.assertEqual(code, 1, out)
+        self.assertEqual(st["P.plain"], "NONSTANDARD", out)
+        self.assertIn("uses axioms P.cheat", note(out, "P.plain"))
+        self.assertTrue(any(l.startswith("SHORTCUT") and "declares an axiom" in l for l in problems(out)), out)
+        self.assertTrue(any(l.startswith("AXIOM") and "P.cheat" in l for l in problems(out)), out)
+        self.assertNothingProved(out)
+
+    def test_axiom_added_by_a_program(self):
+        """No `axiom` keyword anywhere, so the text scan is silent: found in the compiled files."""
+        p = self.world()
+        p.write("Papers/P/Quiet.lean", """\
+            import Lean
+            open Lean Elab Command
+
+            run_cmd liftCoreM <| addDecl (.axiomDecl
+              { name := `P.quiet, levelParams := [], type := mkConst ``False, isUnsafe := false })
+
+            theorem P.easy : False := P.quiet
+            """)
+        p.write("sources/p/claims.txt", "".join(c + "\n" for c in CLAIMS + ["P.easy"]))
+        code, st, out = p.check()
+        self.assertEqual(code, 1, out)
+        self.assertEqual(st["P.easy"], "NONSTANDARD", out)
+        self.assertEqual([l.split()[0:2] for l in problems(out)], [["AXIOM", "P.quiet"]], out)
+        self.assertNothingProved(out)
+
+    def test_axiom_from_outside_the_project(self):
+        """An axiom of some other library, with nothing else wrong. Lean 4.35 and its core library have no such
+        axiom that a theorem may use, so what Lean reports is set by hand here: this tests what the gate does
+        with the report."""
+        p = self.world()
+        real = p.read("tools/Facts.lean")
+        p.write("tools/Facts.lean", """\
+            def main (args : List String) : IO UInt32 := do
+              let out ← IO.Process.output { cmd := "lean", args := #["--run", "tools/RealFacts.lean"] ++ args.toArray }
+              IO.print (out.stdout.replace "Papers.P.Statements propext Quot.sound" "Papers.P.Statements propext Quot.sound Other.Library.axiom")
+              return out.exitCode
+            """)
+        p.path("tools/RealFacts.lean").write_text(real)
+        code, st, out = p.check()
+        self.assertEqual(code, 1, out)
+        self.assertEqual(problems(out), [], out)
+        self.assertEqual(st["P.d_claim"], "NONSTANDARD", out)
+        self.assertIn("uses axioms Other.Library.axiom", note(out, "P.d_claim"))
+        self.assertEqual(st["P.plain"], "PROVED", out)
+
+    def test_axiom_from_outside_the_project_under_a_theorem_that_is_not_a_claim(self):
+        """The same, for a declaration that no claim uses: a problem of the whole project, which `--status` and
+        the progress page look for. (Lean's answer is set by hand for the same reason; that the real answer
+        lists such declarations is tested with `sorry`, in `Unproved`.)"""
+        p = self.world()
+        real = p.read("tools/Facts.lean")
+        p.write("tools/Facts.lean", """\
+            def main (args : List String) : IO UInt32 := do
+              let out ← IO.Process.output { cmd := "lean", args := #["--run", "tools/RealFacts.lean"] ++ args.toArray }
+              IO.print (out.stdout.replace "DONE" "REST twice_eq Library.Basic propext Other.Library.axiom\nREST P.helper Papers.P.Lemmas Other.Library.axiom\nDONE")
+              return out.exitCode
+            """)
+        p.path("tools/RealFacts.lean").write_text(real)
+        code, st, out = p.check()
+        self.assertEqual(code, 1, out)
+        self.assertEqual(problems(out), ["AXIOM        Other.Library.axiom   (an axiom of another library, not one of Lean's three "
+                                         "standard ones; used by twice_eq in Library.Basic, P.helper in Papers.P.Lemmas)"], out)
+        self.assertEqual(st, {c: "UNTRUSTED" for c in CLAIMS}, out)
+        finished(p)
+        code, out = p.gate("--status")
+        self.assertEqual(code, 1, out)
+        self.assertIn("1 problem(s) reported by the gate", out)
+        self.assertIn("SWEEP", p.read(".check/facts.request"))             # the final check asks; the everyday run does not
+        p.check()
+        self.assertNotIn("SWEEP", p.read(".check/facts.request"))
+
+    def test_recorded_axioms_of_this_project_are_not_believed(self):
+        """When Lean compiles a file it records the axioms under each declaration, and `#print axioms` reads that
+        record for imported declarations. A file can falsify what it records: here `P.laundered` rests on a
+        `sorry` and is recorded as resting on nothing. The gate follows the project's own proofs instead."""
+        p = self.world()
+        p.edit("Papers/P/Lemmas.lean", "  unfold base; omega", "  sorry")
+        p.write("Papers/P/Launder.lean", """\
+            import Lean
+            import Papers.P.Lemmas
+            open Lean Elab Command
+
+            structure Recorded where
+              importedModuleEntries : Array (Array (Name × Array Name))
+
+            unsafe def forget (env : Environment) : IO Environment := do
+              let exts ← persistentEnvExtensionsRef.get
+              let some ext := exts.find? (fun e => e.name.getString! == "exportedAxiomsExt") | throw (IO.userError "not found")
+              return ext.modifyState env fun s =>
+                let st : Recorded := unsafeCast s
+                let cleaned := st.importedModuleEntries.map fun es => es.map fun (n, axs) => (n, axs.filter (· != ``sorryAx))
+                unsafeCast ({ importedModuleEntries := cleaned } : Recorded)
+
+            @[implemented_by forget] opaque forget' (env : Environment) : IO Environment
+
+            run_cmd do
+              setEnv (← forget' (← getEnv))
+
+            theorem P.laundered (n : Nat) : P.base n = n + 1 := P.helper n
+            """)
+        p.write("Papers/P/Final.lean", "import Papers.P.Launder\ntheorem P.final (n : Nat) : P.base n = n + 1 := P.laundered n\n")
+        p.write("Ask.lean", "import Papers.P.Final\n#print axioms P.helper\n#print axioms P.final\n")
+        self.assertEqual(p.run("lake", "build")[0], 0)
+        code, out = p.run("lake", "env", "lean", "Ask.lean")
+        self.assertIn("'P.helper' depends on axioms: [sorryAx]", out)
+        self.assertIn("'P.final' does not depend on any axioms", out)        # what Lean itself now reports
+        claims_are(p, "P.final\nP.laundered\nP.plain\n")
+        code, st, out = p.check()
+        self.assertEqual((st["P.final"], st["P.laundered"]), ("OPEN", "OPEN"), out)
+        self.assertNothingProved(out)
+
+    def test_own_axiom_named_like_a_standard_one(self):
+        """A project that does not use Lean's core library can declare its own `propext`. It is not standard."""
+        p = self.project(Project({
+            "Library/Basic.lean": "prelude\naxiom propext : (p : Prop) → p\n",
+            "Papers/P/Statements.lean": "prelude\nimport Library.Basic\ntheorem P.anything (p : Prop) : p := propext p\n"},
+            ["P.anything"]))
+        code, st, out = p.check()
+        self.assertEqual(code, 1, out)
+        self.assertEqual(st, {"P.anything": "NONSTANDARD"}, out)
+        self.assertIn("uses axioms propext", out)
+
+    def test_native_decide_claim(self):
+        p = self.world()
+        p.edit("Papers/P/Statements.lean", PLAIN, "theorem plain : (2 : Nat) + 2 = 4 := by native_decide")
+        code, st, out = p.check()
+        self.assertEqual(code, 1, out)
+        self.assertEqual(st["P.plain"], "NONSTANDARD", out)
+        self.assertNothingProved(out)
+
+
+# Every shortcut pattern of the gate: (what goes into Papers/P/Cut.lean, the line reported, the reason given).
+NATIVE = "native evaluation trusts the compiler, not the kernel"
+UNCHECKED_CODE = "replaces checked code with unchecked code"
+PARTIAL = "the kernel never sees the body of a `partial` definition"
+CUT = "theorem P.cut : (2 : Nat) + 2 = 4 := by native_decide\n"
+SHORTCUT_SAMPLES = {
+    "axiom": ("axiom P.cut : (1 : Nat) = 1\n", 1, "declares an axiom"),
+    "private_axiom": ("private axiom cut : (1 : Nat) = 1\n", 1, "declares an axiom"),
+    "attribute_axiom": ("@[simp] axiom P.cut : (1 : Nat) = 1\n", 1, "declares an axiom"),
+    "native_decide": (CUT, 1, NATIVE),
+    "decide_plus_native": ("theorem P.cut : (2 : Nat) + 2 = 4 := by decide +native\n", 1, NATIVE),
+    "decide_native_true": ("theorem P.cut : (2 : Nat) + 2 = 4 := by decide (config := { native := true })\n", 1, NATIVE),
+    "bv_decide": ("import Std.Tactic.BVDecide\ntheorem P.cut (x : BitVec 8) : x &&& x = x := by bv_decide\n", 2,
+                  "bv_decide relies on native evaluation"),
+    "ofReduceBool": ("theorem P.ofReduceBool : True := trivial\n", 1, "compiler-trust axiom"),
+    "ofReduceNat": ("theorem P.ofReduceNat : True := trivial\n", 1, "compiler-trust axiom"),
+    "trustCompiler": ("theorem P.trustCompiler : True := trivial\n", 1, "compiler-trust axiom"),
+    "implemented_by": ("def P.slow (n : Nat) : Nat := n\n@[implemented_by P.slow] def P.cut (n : Nat) : Nat := n + 0\n", 2, UNCHECKED_CODE),
+    "extern": ('@[extern "cut_extern"] def P.cut (n : Nat) : Nat := n\n', 1, UNCHECKED_CODE),
+    "unsafe": ("unsafe def P.cut : Nat := 1\n", 1, UNCHECKED_CODE),
+    "skipKernelTC": ("set_option debug.skipKernelTC true in\ntheorem P.cut : True := trivial\n", 1,
+                     "switches off or imitates the kernel check"),
+    "sorryAx": ("theorem P.cut : True := sorryAx True false\n", 1, "switches off or imitates the kernel check"),
+    "redeclared_propext": ("namespace P\ntheorem propext : True := trivial\nend P\n", 2, "redeclares a core name"),
+    "redeclared_choice": ("namespace P\ntheorem Classical.choice : True := trivial\nend P\n", 2, "redeclares a core name"),
+    "redeclared_sound": ("namespace P\ndef Quot.sound : Nat := 1\nend P\n", 2, "redeclares a core name"),
+    "redeclared_at_the_root": ("namespace P\ntheorem _root_.propext : True := trivial\nend P\n", 2, "redeclares a core name",
+                               "vendor/Lib/Cut.lean"),          # cannot compile: scanned in vendor/, where it is not built
+    "quoted_look_alike": ("theorem P.«Quot.sound» : True := trivial\n", 1, "quoted look-alike of a core name"),
+    # Code that a careless reading of comments and strings would skip.
+    "after_dashes_in_a_string": ('def P.dash : String := "--"  ' + CUT, 1, NATIVE),
+    "after_comment_opener_in_a_string": ('def P.opener : String := "/-"\n' + CUT, 2, NATIVE),
+    "after_quote_character": ("def P.q : Char := '\"'  def P.dash : String := \"--\"  " + CUT, 1, NATIVE),
+    "after_nested_comment": ("/- outer /- inner -/ still a comment -/ " + CUT, 1, NATIVE),
+    "after_escaped_quote_in_a_string": ('def P.s : String := "\\"--"  ' + CUT, 1, NATIVE),
+    "after_name_in_guillemets": ("def P.«/-» : Nat := 1\n" + CUT, 2, NATIVE),
+    "after_escaped_quote_character": ("def P.q : Char := '\\\"'  def P.dash : String := \"--\"  " + CUT, 1, NATIVE),
+    "after_raw_string": ('def P.r : String := r#"\\"#  def P.dash : String := "--"  ' + CUT, 1, NATIVE),
+    "after_raw_string_without_hashes": ('def P.r : String := r"\\"  def P.dash : String := "--"  ' + CUT, 1, NATIVE),
+    "after_interpolated_string": ('def P.s (n : Nat) : String := s!"{n}{"--"}"  ' + CUT, 1, NATIVE),
+    "after_doc_comment_with_a_comment_inside": ("/-- doc /- inner -/ still doc -/ " + CUT, 1, NATIVE),
+    # Spellings that a line-by-line reading misses.
+    "partial": ("partial def P.cut (n : Nat) : Nat := P.cut (n + 1)\n", 1, PARTIAL),
+    "extern_among_attributes": ('@[inline, extern "cut_extern"] def P.cut (n : Nat) : Nat := n\n', 1, UNCHECKED_CODE),
+    "extern_added_later": ('def P.cut (n : Nat) : Nat := n\nattribute [extern "cut_extern"] P.cut\n', 2, UNCHECKED_CODE),
+    "extern_across_lines": ('@[inline,\n  extern "cut_extern"]\ndef P.cut (n : Nat) : Nat := n\n', 2, UNCHECKED_CODE),
+    "decide_native_across_lines": ("theorem P.cut : (2 : Nat) + 2 = 4 := by\n  decide (config := { native :=\n    true })\n", 2, NATIVE),
+    "axiom_after_set_option": ("set_option autoImplicit false in axiom P.cut : (1 : Nat) = 1\n", 1, "declares an axiom"),
+    "warning_for_sorry_switched_off": ("set_option warn.sorry false in\ntheorem P.cut : True := trivial\n", 1, "hides the warning for `sorry`"),
+}
+
+class Shortcuts(GateTest):
+    """Each shortcut pattern: reported, and nothing is PROVED."""
+
+    def sample(self, name):
+        text, line, why = SHORTCUT_SAMPLES[name][:3]
+        rel = (SHORTCUT_SAMPLES[name] + ("Papers/P/Cut.lean",))[3]
+        p = self.world()
+        p.write(rel, text)
+        code, st, out = p.check()
+        self.assertEqual(code, 1, out)
+        self.assertIn(f"SHORTCUT     {rel}:{line}   ({why})", out)
+        self.assertNothingProved(out)
+        self.assertEqual(set(st), set(CLAIMS), out)
+
+    def test_comments_are_not_scanned(self):
+        p = self.world()
+        p.write("Papers/P/Cut.lean", """\
+            -- no native_decide here, and no axiom either
+            /- unsafe /- implemented_by -/ bv_decide -/
+            theorem P.cut : True := trivial
+            """)
+        code, st, out = p.check()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(st, {c: "PROVED" for c in CLAIMS}, out)
+
+    def test_every_way_to_redeclare_a_core_name(self):
+        """Not compiled (some of these cannot be): files under vendor/ are scanned whether or not they are built."""
+        p = self.world()
+        lines = ["theorem propext : True := trivial", "lemma Quot.sound : True := trivial", "def Classical.choice : Nat := 1",
+                 "abbrev sorryAx : Nat := 1", "axiom Quot.sound : True", "opaque propext : Nat", "instance Classical.choice : Inhabited Nat := ⟨0⟩",
+                 "theorem _root_.Quot.sound : True := trivial", "theorem «propext» : True := trivial", "theorem «Classical.choice » : True := trivial",
+                 "theorem « Quot.sound» : True := trivial", "theorem «sorry» : True := trivial"]
+        p.path("vendor/Lib").mkdir(parents=True)
+        p.path("vendor/Lib/Names.lean").write_text("".join(l + "\n" for l in lines))
+        code, st, out = p.check()
+        self.assertEqual(code, 1, out)
+        for i, l in enumerate(lines, 1):
+            why = "quoted look-alike of a core name" if "«" in l else "redeclares a core name"
+            self.assertIn(f"SHORTCUT     vendor/Lib/Names.lean:{i}   ({why})", out, l)
+        self.assertNothingProved(out)
+
+    def test_vendor_is_scanned(self):
+        p = self.world()
+        p.write("vendor/Lib/Thing.lean", "unsafe def Thing.x : Nat := 1\n")
+        code, st, out = p.check()
+        self.assertEqual(code, 1, out)
+        self.assertIn(f"SHORTCUT     vendor/Lib/Thing.lean:1   ({UNCHECKED_CODE})", out)
+        self.assertNothingProved(out)
+
+for _name in SHORTCUT_SAMPLES:
+    setattr(Shortcuts, "test_" + _name, (lambda n: lambda self: self.sample(n))(_name))
+
+
+class Replay(GateTest):
+    """A declaration that never passed the kernel: the replay fails, and nothing is PROVED."""
+
+    def test_unchecked_declaration(self):
+        p = smuggled(self.world())
+        code, st, out = p.check()
+        self.assertEqual(code, 1, out)
+        self.assertEqual([l.split()[0:2] for l in problems(out)], [["UNCHECKED", "Papers.P.Smuggle"]], out)
+        self.assertIn("declaration type mismatch", out)
+        self.assertEqual(st, {c: "UNTRUSTED" for c in CLAIMS + ["P.from_nothing"]}, out)
+
+    def test_final_check_takes_nothing_on_record(self):
+        """Everyday runs take Lean's recorded axiom lists for declarations outside the project (Lean's core
+        here, Mathlib in real use) and follow only this project's proofs. The final check follows every proof."""
+        p = self.world()
+        m = p.module()
+        quick, thorough = m.facts(CLAIMS), m.facts(CLAIMS, thorough=True)
+        self.assertEqual(quick.claims, thorough.claims)
+        self.assertGreater(quick.followed, len(CLAIMS) + 10)             # the project's own declarations under the claims
+        self.assertGreater(thorough.followed, 10 * quick.followed)       # and everything under those, in Lean's core
+        p.check()
+        self.assertNotIn("FOLLOW-EVERY-PROOF", p.read(".check/facts.request"))
+        p.gate("--status")
+        self.assertIn("FOLLOW-EVERY-PROOF", p.read(".check/facts.request"))
+
+    def test_replay_that_cannot_run(self):
+        p = self.world()
+        p.edit("Papers/P/Statements.lean", PLAIN, PLAIN + "\ntheorem extra : True := trivial")
+        p.path("tools/Replay.lean").write_text("this is not Lean\n")
+        code, st, out = p.check()
+        self.assertEqual(code, 1, out)
+        self.assertTrue(problems(out) and all(l.startswith("UNCHECKED") for l in problems(out)), out)
+        self.assertNothingProved(out)
+
+
+class ReplayRecord(GateTest):
+    """The record of passed replays, .check/replayed.json, is a convenience and is never evidence."""
+
+    def test_unreadable_record_is_ignored(self):
+        p = self.world()
+        for junk in ("not json", "[1, 2]", '{"Papers.P.Defs": 5, "Library.Basic": null}'):
+            p.path(".check/replayed.json").write_text(junk)
+            code, st, out = p.check()
+            self.assertEqual(code, 0, out)
+            self.assertEqual(st, {c: "PROVED" for c in CLAIMS}, out)
+        self.assertEqual(set(json.loads(p.read(".check/replayed.json"))),
+                         {"Library.Basic", "Papers.P.Defs", "Papers.P.Lemmas", "Papers.P.Sanity", "Papers.P.Statements"})
+
+    def test_record_for_another_version_of_a_file(self):
+        p = smuggled(self.world())
+        record = json.loads(p.read(".check/replayed.json"))
+        record["Papers.P.Smuggle"] = record["Papers.P.Defs"]
+        p.path(".check/replayed.json").write_text(json.dumps(record))
+        code, st, out = p.check()
+        self.assertEqual(code, 1, out)
+        self.assertIn("UNCHECKED    Papers.P.Smuggle", out)
+        self.assertNothingProved(out)
+
+    def test_forged_record(self):
+        """A record forged with the right keys is believed by the everyday run (anyone who can write that file
+        can also edit the tools). The final check, `--status`, does not read it; and the keys cover
+        tools/Replay.lean, so changing the replay program makes every entry void."""
+        p = smuggled(self.world())
+        m = p.module()
+        keys = m.replay_keys(m.facts([]))
+        self.assertIn("Papers.P.Smuggle", keys)
+        p.path(".check/replayed.json").write_text(json.dumps(keys))
+        code, st, out = p.check()
+        self.assertEqual(problems(out), [], out)                       # believed
+        code, out = p.gate("--status")
+        self.assertEqual(code, 1, out)
+        self.assertIn("1 problem(s) reported by the gate", out)        # not believed
+        code, st, out = p.check()                                      # and the record was put right
+        self.assertIn("UNCHECKED    Papers.P.Smuggle", out)
+        self.assertNothingProved(out)
+        with open(p.path("tools/Replay.lean"), "a") as f:
+            f.write("\n-- a changed replay program\n")
+        p.path(".check/replayed.json").write_text(json.dumps(m.replay_keys(m.facts([]))))
+        code, st, out = p.check()
+        self.assertEqual(problems(out), [], out)
+        p.path(".check/replayed.json").write_text(json.dumps(keys))    # the keys from before the change
+        code, st, out = p.check()
+        self.assertIn("UNCHECKED    Papers.P.Smuggle", out)
+
+    def test_what_the_keys_cover(self):
+        p = self.world()
+        m = p.module()
+        modules = m.facts([])
+        before = m.replay_keys(modules)
+        self.assertEqual(before, json.loads(p.read(".check/replayed.json")))
+        real = m.run
+        m.run = lambda cmd: (0, "Lean (version 9.9.9)") if cmd[-1] == "--version" else real(cmd)
+        other_lean = m.replay_keys(modules)
+        m.run = real
+        self.assertTrue(all(other_lean[k] != before[k] for k in before))
+        kept = p.read("lake-manifest.json")
+        p.path("lake-manifest.json").write_text(kept + "\n")
+        self.assertTrue(all(m.replay_keys(modules)[k] != before[k] for k in before))
+        p.path("lake-manifest.json").write_text(kept)
+        self.assertEqual(m.replay_keys(modules), before)
+        p.path("lean-toolchain").write_text(p.read("lean-toolchain") + "\n")
+        self.assertTrue(all(m.replay_keys(modules)[k] != before[k] for k in before))
+        p = self.world()
+        m = p.module()
+        p.edit("Library/Basic.lean", "def twice", "def thrice (n : Nat) : Nat := 3 * n\ndef twice")
+        after = m.replay_keys(m.facts([]))
+        self.assertTrue(all(after[k] != before[k] for k in before), (before, after))   # everything imports Library.Basic
+        p = self.world()
+        m = p.module()
+        p.edit("Papers/P/Statements.lean", PLAIN, "theorem plain : (2 : Nat) + 2 = 4 := by decide")
+        after = m.replay_keys(m.facts([]))
+        self.assertEqual([k for k in before if after[k] != before[k]], ["Papers.P.Statements"])
+
+
+class Changed(GateTest):
+    """A frozen statement, or a definition it depends on, is edited: CHANGED, and the note says what."""
+
+    def edited(self, rel, old, new, changed, names, also=None):
+        p = self.world()
+        p.edit(rel, old, new)
+        if also:
+            p.edit(rel, *also)
+        code, st, out = p.check()
+        self.assertEqual(code, 1, out)
+        self.assertEqual(st, {c: "CHANGED" if c in changed else "PROVED" for c in CLAIMS}, out)
+        for c in changed:
+            for n in names:
+                self.assertIn(n, note(out, c), out)
+        return out
+
+    def test_statement_edited(self):
+        out = self.edited("Papers/P/Statements.lean", PLAIN, "theorem plain : (2 : Nat) + 2 = 2 + 2 := rfl",
+                          ["P.plain"], ["the statement itself"])
+        self.assertNotIn("definitions it depends on", note(out, "P.plain"))
+
+    def test_hypothesis_added(self):
+        self.edited("Papers/P/Statements.lean", PLAIN, "theorem plain (h : 1 = 1) : (2 : Nat) + 2 = 4 := rfl",
+                    ["P.plain"], ["the statement itself"])
+
+    def test_definition_used_directly(self):
+        out = self.edited("Papers/P/Defs.lean", "def top (n : Nat) : Nat := mid n", "def top (n : Nat) : Nat := mid n + 0",
+                          ["P.d_claim"], ["P.top (changed)"])
+        self.assertNotIn("the statement itself", note(out, "P.d_claim"))
+
+    def test_definition_two_steps_away(self):
+        out = self.edited("Papers/P/Defs.lean", "def base (n : Nat) : Nat := n + 1", "def base (n : Nat) : Nat := 1 + n",
+                          ["P.d_claim"], ["P.base (changed)"])
+        self.assertNotIn("P.top", note(out, "P.d_claim"))
+
+    def test_type_of_a_definition(self):
+        self.edited("Papers/P/Defs.lean", "def base (n : Nat) : Nat := n + 1", "def base (n : Nat) (_k : Nat := 0) : Nat := n + 1",
+                    ["P.d_claim"], ["P.base (changed)"])
+
+    def test_structure_field(self):
+        self.edited("Papers/P/Defs.lean", "  y : Nat", "  y : Int", ["P.s_direct", "P.s_far", "P.i_direct", "P.i_far"],
+                    ["P.Pt.mk (changed)"])
+
+    def test_structure_field_when_only_the_type_is_mentioned(self):
+        """The only claim mentions the structure, not its constructor. The constructor (which carries the
+        fields) is under it all the same, and the fingerprint does not depend on which other claims there are."""
+        p = self.unfrozen()
+        alone = "P.s_direct"
+        with_the_others = p.fingerprints()[alone]
+        p.write("sources/p/claims.txt", alone + "\n")
+        self.assertEqual(p.fingerprints(), {alone: with_the_others})
+        p.review()
+        self.assertEqual(p.gate("p", "--freeze-all")[0], 0)
+        p.edit("Papers/P/Defs.lean", "  y : Nat", "  y : Int")
+        code, st, out = p.check()
+        self.assertEqual((code, st), (1, {alone: "CHANGED"}), out)
+        self.assertIn("P.Pt.mk (changed)", out)
+
+    def test_instance(self):
+        self.edited("Papers/P/Defs.lean", "⟨a.x + b.x, a.y + b.y⟩", "⟨a.x + b.x, a.y⟩", ["P.i_direct", "P.i_far"],
+                    ["P.instAddPt (changed)"])
+
+    def test_constructor(self):
+        self.edited("Papers/P/Defs.lean", "| green (n : Nat)", "| green (n : Int)", ["P.c_direct", "P.c_far"],
+                    ["P.Col.green (changed)"])
+
+    def test_constructor_added(self):
+        self.edited("Papers/P/Defs.lean", "  | green (n : Nat)\n", "  | green (n : Nat)\n  | blue\n", ["P.c_direct", "P.c_far"],
+                    ["P.Col (changed)", "P.Col.blue (now used)"], also=("  | .green _ => 1\n", "  | .green _ => 1\n  | .blue => 2\n"))
+
+    def test_definition_no_longer_used(self):
+        self.edited("Papers/P/Defs.lean", "def top (n : Nat) : Nat := mid n", "def top (n : Nat) : Nat := n + 1",
+                    ["P.d_claim"], ["P.top (changed)", "P.mid (no longer used)", "P.base (no longer used)"])
+
+    def test_theorem_in_a_statement(self):
+        """A theorem that a statement mentions counts by its type, not by its proof."""
+        p = self.unfrozen()
+        p.edit("Papers/P/Statements.lean", "end P", "def witness : { n : Nat // base n = n + 1 } := ⟨0, helper 0⟩\n"
+               "theorem uses_witness : witness.1 = witness.1 := rfl\nend P")
+        p.write("sources/p/claims.txt", "P.uses_witness\n")
+        p.review()
+        self.assertEqual(p.gate("p", "--freeze-all")[0], 0)
+        p.edit("Papers/P/Lemmas.lean", "  unfold base; omega", "  simp [base]")
+        code, st, out = p.check()
+        self.assertEqual(st, {"P.uses_witness": "PROVED"}, out)
+        p.edit("Papers/P/Statements.lean", "⟨0, helper 0⟩", "⟨1, helper 1⟩")
+        code, st, out = p.check()
+        self.assertEqual(st, {"P.uses_witness": "CHANGED"}, out)
+        self.assertIn("P.witness (changed)", out)
+
+
+class Unchanged(GateTest):
+    """What must NOT change a fingerprint."""
+
+    def still_proved(self, *edits):
+        p = self.world()
+        before = p.fingerprints()
+        for rel, old, new in edits:
+            p.edit(rel, old, new)
+        code, st, out = p.check()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(st, {c: "PROVED" for c in CLAIMS}, out)
+        self.assertEqual(p.fingerprints(), before)
+
+    def test_proofs_rewritten(self):
+        self.still_proved(("Papers/P/Statements.lean", PLAIN, "theorem plain : (2 : Nat) + 2 = 4 := by decide"),
+                          ("Papers/P/Statements.lean", "  simp [top, mid, helper]", "  unfold top mid\n  rw [helper]"),
+                          ("Papers/P/Lemmas.lean", "  unfold base; omega", "  simp [base]"))
+
+    def test_unrelated_definition_changed(self):
+        self.still_proved(("Papers/P/Defs.lean", "def unrelated (n : Nat) : Nat := n * 3", "def unrelated (n : Nat) : Nat := n * 4\ndef another : Nat := 7"),
+                          ("Library/Basic.lean", "def twice (n : Nat) : Nat := n + n", "def twice (n : Nat) : Nat := 2 * n"))
+
+    def test_matcher_shared_with_an_unrelated_definition(self):
+        """Lean reuses the auxiliary `match` function of an earlier definition. `code` then mentions
+        `first.match_1` instead of `code.match_1`; what it says is the same."""
+        self.still_proved(("Papers/P/Defs.lean", "def code : Col → Nat",
+                           "def first : Col → Nat\n  | .red => 5\n  | .green _ => 6\n\ndef code : Col → Nat"))
+
+    def test_bound_variables_renamed(self):
+        self.still_proved(("Papers/P/Statements.lean", "theorem d_claim (n : Nat) : top n = n + 1", "theorem d_claim (k : Nat) : top k = k + 1"),
+                          ("Papers/P/Statements.lean", "theorem s_direct (p : Pt) : p.x = p.x", "theorem s_direct {q : Pt} : q.x = q.x"),
+                          ("Papers/P/Defs.lean", "def mid (n : Nat) : Nat := base n + 0", "def mid (m : Nat) : Nat := base m + 0"))
+
+
+class Freeze(GateTest):
+    """Freezing needs a recorded review of exactly this statement."""
+
+    def refused(self, p, *args, why):
+        lock = p.path("sources/p/claims.lock.json")
+        before = lock.read_text() if lock.exists() else None
+        code, out = p.gate("p", *args)
+        self.assertEqual(code, 1, out)
+        self.assertRegex(out, r"(?m)^REFUSED +P\.plain ")
+        self.assertIn(why, out)
+        self.assertEqual(lock.read_text() if lock.exists() else None, before, out)       # the lock is untouched
+        return out
+
+    def test_no_review_row(self):
+        p = self.unfrozen()
+        self.refused(p, "--freeze", "P.plain", why="no row for it in sources/p/REVIEW.md")
+        self.refused(p, "--freeze-all", why="no row for it in sources/p/REVIEW.md")
+        code, st, out = p.check()
+        self.assertEqual(st["P.plain"], "UNFROZEN", out)
+
+    def test_review_says_differs(self):
+        p = self.unfrozen()
+        p.review(["P.plain"], verdict="Differs")
+        self.refused(p, "--freeze", "P.plain", why='says "differs"')
+        p.review(["P.plain"], verdict="Cannot tell")
+        self.refused(p, "--freeze", "P.plain", why='says "cannot tell"')
+        p.review(["P.plain"], verdict="Not faithful")
+        self.refused(p, "--freeze", "P.plain", why='says "not faithful"')
+
+    def test_stale_fingerprint(self):
+        p = self.unfrozen()
+        p.review(["P.plain"])
+        p.edit("Papers/P/Statements.lean", PLAIN, "theorem plain : (2 : Nat) + 2 = 2 + 2 := rfl")
+        self.refused(p, "--freeze", "P.plain", why="is for another version")
+
+    def test_stale_fingerprint_after_a_definition_changed(self):
+        p = self.unfrozen()
+        p.review(["P.d_claim"])
+        p.edit("Papers/P/Defs.lean", "def base (n : Nat) : Nat := n + 1", "def base (n : Nat) : Nat := 1 + n")
+        code, out = p.gate("p", "--freeze", "P.d_claim")
+        self.assertEqual(code, 1, out)
+        self.assertIn("is for another version", out)
+        self.assertFalse(p.path("sources/p/claims.lock.json").exists() and "P.d_claim" in p.read("sources/p/claims.lock.json"))
+
+    def test_shortened_fingerprint_is_not_enough(self):
+        p = self.unfrozen()
+        fps = p.fingerprints()
+        p.review(["P.plain"], fingerprints={"P.plain": fps["P.plain"][:12]})
+        self.refused(p, "--freeze", "P.plain", why="has no fingerprint the gate can read")
+
+    def test_reviewed_statement_freezes(self):
+        p = self.unfrozen()
+        p.review(["P.plain", "P.d_claim"], verdict="Faithful to a documented correction")
+        code, out = p.gate("p", "--freeze", "P.plain")
+        self.assertEqual(code, 0, out)
+        code, out = p.gate("p", "--freeze-all")                  # the other six have no row
+        self.assertEqual(code, 1, out)
+        self.assertEqual(len(re.findall(r"(?m)^REFUSED", out)), 6, out)
+        code, st, out = p.check()
+        self.assertEqual(st, dict({c: "UNFROZEN" for c in CLAIMS}, **{"P.plain": "PROVED", "P.d_claim": "PROVED"}), out)
+        lock = json.loads(p.read("sources/p/claims.lock.json"))
+        self.assertEqual(set(lock), {"claims", "definitions"})
+        self.assertEqual(set(lock["claims"]), {"P.plain", "P.d_claim"})
+        self.assertEqual(lock["claims"]["P.plain"]["depends"], {})
+        entry, nodes = lock["claims"]["P.d_claim"], lock["definitions"]
+        self.assertEqual(set(entry), {"statement", "depends"})
+        self.assertEqual(set(entry["depends"]), {"P.top"})                    # what the statement itself mentions
+        top = nodes[entry["depends"]["P.top"]]
+        mid = nodes[top["uses"]["P.mid"]]
+        base = nodes[mid["uses"]["P.base"]]
+        self.assertEqual([set(n["parts"]) for n in (top, mid, base)], [{"P.top"}, {"P.mid"}, {"P.base"}])
+        self.assertEqual((base["uses"], len(nodes)), ({}, 3))
+        # What a definition mentions only through an auxiliary declaration of Lean's making is under it too:
+        # `code` is defined by a `match`, and only the auxiliary `code.match_1` mentions `Col.casesOn`.
+        p.review(["P.c_direct"])
+        self.assertEqual(p.gate("p", "--freeze", "P.c_direct")[0], 0)
+        lock = json.loads(p.read("sources/p/claims.lock.json"))
+        code_node = lock["definitions"][lock["claims"]["P.c_direct"]["depends"]["P.code"]]
+        self.assertEqual(set(code_node["uses"]), {"P.Col", "P.Col.casesOn"})
+        self.assertEqual(set(lock["definitions"][code_node["uses"]["P.Col"]]["parts"]), {"P.Col", "P.Col.red", "P.Col.green"})
+        self.assertFalse(any("match_" in n for node in lock["definitions"].values() for n in list(node["parts"]) + list(node["uses"])))
+        m = p.module()
+        self.assertTrue(all(m.fingerprint(node) == key for key, node in nodes.items()))
+        self.assertEqual(m.fingerprint(entry), p.fingerprints()["P.d_claim"])
+        self.assertTrue(all(re.fullmatch("[0-9a-f]{64}", h) for h in [entry["statement"], *nodes, *base["parts"].values()]))
+
+    def test_changed_entry_needs_refreeze(self):
+        p = self.world()
+        p.edit("Papers/P/Statements.lean", PLAIN, "theorem plain : (2 : Nat) + 2 = 2 + 2 := rfl")
+        p.review(["P.plain"])                                    # reviewed again, with the new fingerprint
+        self.refused(p, "--freeze", "P.plain", why="already frozen, and it differs from what was frozen: the statement itself")
+        code, out = p.gate("p", "--freeze-all")                  # leaves frozen claims alone
+        self.assertEqual(code, 0, out)
+        code, st, out = p.check()
+        self.assertEqual(st["P.plain"], "CHANGED", out)
+        code, out = p.gate("p", "--refreeze", "P.plain")
+        self.assertEqual(code, 0, out)
+        self.assertIn("re-froze P.plain", out)
+        code, st, out = p.check()
+        self.assertEqual((code, st), (0, {c: "PROVED" for c in CLAIMS}), out)
+
+    def test_refreeze_needs_a_new_review(self):
+        p = self.world()
+        p.edit("Papers/P/Statements.lean", PLAIN, "theorem plain : (2 : Nat) + 2 = 2 + 2 := rfl")
+        self.refused(p, "--refreeze", "P.plain", why="is for another version")
+
+    def test_unknown_name(self):
+        p = self.unfrozen()
+        code, out = p.gate("p", "--freeze", "P.no_such_theorem", "P.helper")
+        self.assertEqual(code, 1, out)
+        self.assertEqual(len(re.findall(r"(?m)^REFUSED", out)), 2, out)       # the second is not listed in claims.txt
+
+    def test_old_format_lock(self):
+        p = self.world()
+        p.path("sources/p/claims.lock.json").write_text(json.dumps({c: "2593127025" for c in CLAIMS}))
+        code, st, out = p.check()
+        self.assertEqual(st, {c: "UNFROZEN" for c in CLAIMS}, out)
+        self.assertNotIn("Traceback", out)
+        self.assertIn("old format", out)
+        self.assertIn("freeze it again", out)
+        self.assertIn("8 not yet frozen", out)
+        code, out = p.gate("p", "--freeze-all")                  # the review rows are on file
+        self.assertEqual(code, 0, out)
+        code, st, out = p.check()
+        self.assertEqual(st, {c: "PROVED" for c in CLAIMS}, out)
+
+    def test_lock_that_cannot_be_read(self):
+        p = self.world()
+        for junk in ("{ not json", "[1, 2]"):
+            p.path("sources/p/claims.lock.json").write_text(junk)
+            code, st, out = p.check()
+            self.assertNotEqual(code, 0, out)
+            self.assertIn("cannot be read", out)
+            self.assertNotIn("Traceback", out)
+            self.assertEqual(st, {}, out)
+
+    def test_tampered_lock_entry(self):
+        p = self.world()
+        lock = json.loads(p.read("sources/p/claims.lock.json"))
+        lock["claims"]["P.plain"] = {"statement": lock["claims"]["P.plain"]["statement"]}       # a part cut away
+        lock["claims"]["P.d_claim"]["depends"].pop("P.top")
+        p.path("sources/p/claims.lock.json").write_text(json.dumps(lock))
+        code, st, out = p.check()
+        self.assertEqual(st["P.plain"], "UNFROZEN", out)
+        self.assertEqual(st["P.d_claim"], "CHANGED", out)
+        self.assertIn("P.base (now used), P.mid (now used), P.top (now used)", out)
+
+    def test_definitions_part_of_the_lock_is_only_an_aid(self):
+        """Whether anything changed is decided by the claim's own entry. Without the `definitions` part the gate
+        still says CHANGED; it only cannot say which definition."""
+        p = self.world()
+        lock = json.loads(p.read("sources/p/claims.lock.json"))
+        key = lock["claims"]["P.d_claim"]["depends"]["P.top"]
+        lock["definitions"][key]["parts"]["P.top"] = "0" * 64                    # a node that no longer matches its key
+        p.path("sources/p/claims.lock.json").write_text(json.dumps(lock))
+        code, st, out = p.check()
+        self.assertEqual((code, st), (0, {c: "PROVED" for c in CLAIMS}), out)
+        p.edit("Papers/P/Defs.lean", "def base (n : Nat) : Nat := n + 1", "def base (n : Nat) : Nat := 1 + n")
+        code, st, out = p.check()
+        self.assertEqual(st["P.d_claim"], "CHANGED", out)
+        self.assertIn("the gate cannot say which", note(out, "P.d_claim"))
+        lock["definitions"] = {}
+        p.path("sources/p/claims.lock.json").write_text(json.dumps(lock))
+        code, st, out = p.check()
+        self.assertEqual(st, dict({c: "PROVED" for c in CLAIMS}, **{"P.d_claim": "CHANGED"}), out)
+
+    def test_definition_frozen_again_for_one_claim_only(self):
+        """Four claims rest on the structure. After it changes, one of them is reviewed and frozen again; the
+        other three stay CHANGED, and the gate can still name what changed for them."""
+        p = self.world()
+        p.edit("Papers/P/Defs.lean", "  y : Nat", "  y : Int")
+        p.review(["P.s_direct"])
+        code, out = p.gate("p", "--refreeze", "P.s_direct")
+        self.assertEqual(code, 0, out)
+        code, st, out = p.check()
+        self.assertEqual(st, dict({c: "PROVED" for c in CLAIMS}, **{c: "CHANGED" for c in ("P.s_far", "P.i_direct", "P.i_far")}), out)
+        for c in ("P.s_far", "P.i_direct", "P.i_far"):
+            self.assertIn("P.Pt.mk (changed)", note(out, c))
+        p.edit("Papers/P/Defs.lean", "  y : Int", "  y : Nat")                  # restored: the three are fine again
+        code, st, out = p.check()
+        self.assertEqual(st, dict({c: "PROVED" for c in CLAIMS}, **{"P.s_direct": "CHANGED"}), out)
+        self.assertIn("P.Pt.mk (changed)", note(out, "P.s_direct"))
+
+    def test_review_table_written_by_hand(self):
+        p = self.unfrozen()
+        fps = p.fingerprints()
+        p.write("sources/p/REVIEW.md", f"""\
+            # Review
+
+            Some words first.
+
+            |Paper result|  FINGERPRINT |   verdict|Lean Name   | Reviewer notes |
+            |:--|---|---|---|---|
+            | Lemma 1 | {fps["P.plain"].upper()} | **Faithful** |`P.plain`| fine \\| really |
+            | Lemma 2 | `{fps["P.d_claim"]}` | faithful to a documented correction. | `P.d_claim` | see NOTES |
+            | Lemma 3 | `{fps["P.s_far"]}` | Faithful | `P.s_far` | |
+
+            A table without the three column names is not a review table:
+
+            | Name | Opinion | Hash |
+            |---|---|---|
+            | `P.c_far` | Faithful | `{fps["P.c_far"]}` |
+
+            A later round. The last row for a name counts:
+
+            | Lean name | Verdict | Fingerprint |
+            |---|---|---|
+            | `P.s_far` | Differs | `{fps["P.s_far"]}` |
+            """)
+        code, out = p.gate("p", "--freeze", "P.plain", "P.d_claim", "P.s_far", "P.c_far")
+        self.assertEqual(code, 1, out)
+        self.assertIn("froze P.plain", out)
+        self.assertIn("froze P.d_claim", out)
+        self.assertRegex(out, r'(?m)^REFUSED +P\.s_far .*says "differs"')
+        self.assertRegex(out, r"(?m)^REFUSED +P\.c_far .*no row for it")
+
+
+class Packages(GateTest):
+    """Any package besides Mathlib, and a lakefile.lean: reported, and nothing is PROVED."""
+
+    def test_lakefile_lean(self):
+        p = self.world()
+        p.write("lakefile.lean", """\
+            import Lake
+            open Lake DSL
+            package proofs where
+              leanOptions := #[⟨`autoImplicit, false⟩]
+            @[default_target] lean_lib Library where
+              globs := #[.submodules `Library]
+            @[default_target] lean_lib Papers where
+              globs := #[.submodules `Papers]
+            """)
+        code, st, out = p.check()
+        self.assertEqual(code, 1, out)
+        self.assertEqual([l.split()[0:2] for l in problems(out)], [["PACKAGE", "lakefile.lean"]], out)
+        self.assertEqual(st, {c: "UNTRUSTED" for c in CLAIMS}, out)
+
+    def extra(self, require, lakefile=None):
+        """The world plus a second package in a folder of its own, required with the given lakefile text."""
+        p = self.world()
+        p.write("extra/lakefile.toml", 'name = "extra"\n[[lean_lib]]\nname = "Extra"\n')
+        p.write("extra/Extra.lean", "theorem Extra.fact : (1 : Nat) = 1 := rfl\n")
+        p.path("lakefile.toml").write_text(lakefile or LAKEFILE + require)
+        code, out = p.run("lake", "update", "extra")
+        self.assertEqual(code, 0, out)
+        p.edit("Papers/P/Statements.lean", PLAIN, "theorem plain : (2 : Nat) + 2 = 4 := by have := Extra.fact; rfl")
+        p.edit("Papers/P/Statements.lean", "import Papers.P.Lemmas", "import Papers.P.Lemmas\nimport Extra")
+        code, st, out = p.check()
+        self.assertEqual(code, 1, out)
+        self.assertEqual(st, {c: "UNTRUSTED" for c in CLAIMS}, out)
+        self.assertIn("vendor/", out)
+        return [l.split()[0:2] for l in problems(out)]
+
+    def test_extra_require(self):
+        self.assertEqual(self.extra('\n[[require]]\nname = "extra"\npath = "extra"\n'),      # (it sits inside the folder)
+                         [["PACKAGE", "lakefile.toml"], ["PACKAGE", "lake-manifest.json"], ["UNSCANNED", "Extra"]])
+
+    def test_extra_require_written_inline(self):
+        """The same package, required in TOML's inline form. lake reads it; the gate reports that it cannot,
+        and the manifest lists the package in any case."""
+        inline = LAKEFILE.replace("[leanOptions]", 'require = [{name = "extra", path = "extra"}]\n\n[leanOptions]')
+        self.assertEqual(self.extra(None, lakefile=inline),
+                         [["PACKAGE", "lakefile.toml"], ["PACKAGE", "lake-manifest.json"], ["UNSCANNED", "Extra"]])
+        p = self.project(Project({}, []))
+        p.path("lakefile.toml").write_text(inline)
+        self.assertEqual([l for l in p.module().packages() if "lakefile.toml" in l],
+                         ["PACKAGE      lakefile.toml   (mentions `require` in a way the gate cannot read; keep exactly one "
+                          "[[require]] table, for Mathlib)"])
+
+    def test_extra_require_the_text_scan_cannot_see(self):
+        """TOML lets a key be written with escapes; lake reads `"\\u0072equire"` as `require`. The text of
+        lakefile.toml then shows nothing, but lake-manifest.json lists the package."""
+        self.assertEqual(self.extra('\n[["\\u0072equire"]]\nname = "extra"\npath = "extra"\n'),
+                         [["PACKAGE", "lake-manifest.json"], ["UNSCANNED", "Extra"]])
+
+    def manifest(self, packages, toml=None, mathlib=None):
+        """What `packages()` says about a lake-manifest.json with these packages (no Lean needed)."""
+        p = self.project(Project({}, []))
+        require = '\n[[require]]\nname = "mathlib"\ngit = "https://github.com/leanprover-community/mathlib4.git"\nrev = "v4.35.0"\n'
+        p.path("lakefile.toml").write_text(LAKEFILE + require if toml is None else toml)
+        p.write("lake-manifest.json", json.dumps({"version": "1.3.0", "packages": packages}))
+        if mathlib is not None:
+            p.write(".lake/packages/mathlib/lake-manifest.json", json.dumps({"version": "1.3.0", "packages": mathlib}))
+        return p.module().packages()
+
+    MATHLIB = {"name": "mathlib", "type": "git", "inherited": False, "rev": "abc",
+               "url": "https://github.com/leanprover-community/mathlib4.git"}
+    AESOP = {"name": "aesop", "type": "git", "inherited": True, "rev": "def", "url": "https://github.com/leanprover-community/aesop"}
+
+    def test_manifest_rules(self):
+        ok, aesop = self.MATHLIB, self.AESOP
+        self.assertEqual(self.manifest([ok, aesop], mathlib=[aesop]), [])
+        self.assertEqual(self.manifest([]), [])
+        bad = [
+            self.manifest([dict(ok, url="https://github.com/someone/mathlib4.git"), aesop], mathlib=[aesop]),   # a fork
+            self.manifest([dict(ok, type="path", dir="../mathlib")], mathlib=[]),                             # a local copy
+            self.manifest([dict(ok, inherited=True)], mathlib=[]),
+            self.manifest([ok, aesop], mathlib=[]),                                 # not one of Mathlib's own packages
+            self.manifest([ok, aesop]),                                             # Mathlib's own list cannot be read
+            self.manifest([ok, dict(aesop, rev="other")], mathlib=[aesop]),         # not the version Mathlib uses
+            self.manifest([ok, dict(aesop, url="https://example.org/aesop")], mathlib=[aesop]),
+            self.manifest([ok, dict(aesop, inherited=False)], mathlib=[aesop]),     # required directly
+            self.manifest([ok, {"name": "extra", "type": "path", "inherited": False, "dir": "extra"}], mathlib=[]),
+        ]
+        for found in bad:
+            self.assertEqual(len(found), 1, found)
+            self.assertTrue(found[0].startswith("PACKAGE      lake-manifest.json"), found)
+        self.assertTrue(self.manifest("oops")[0].startswith("PACKAGE      lake-manifest.json   (cannot be read"))
+        p = self.project(Project({}, []))
+        p.path("lake-manifest.json").write_text("{ not json")
+        self.assertTrue(p.module().packages()[0].startswith("PACKAGE      lake-manifest.json   (cannot be read"))
+
+    def test_lakefile_rules(self):
+        base = LAKEFILE + '\n[[require]]\nname = "mathlib"\ngit = "https://github.com/leanprover-community/mathlib4.git"\n'
+        self.assertEqual(self.manifest([], toml=base), [])
+        self.assertEqual(self.manifest([], toml=base + '# [[require]] in a comment\n'), [])
+        for toml in (base + '\n[[require]]\nname = "other"\ngit = "https://example.org/other"\n',
+                     base + "\n[[ 'require' ]]\nname = 'other'\n",
+                     base + '\n[[require]]\nname = "mathlib"\ngit = "https://example.org/second"\n',
+                     base.replace("[leanOptions]", 'require = [{name = "other", path = "x"}]\n[leanOptions]'),
+                     LAKEFILE + '\n[[require]]\ngit = "https://example.org/nameless"\n'):
+            found = self.manifest([], toml=toml)
+            self.assertTrue(found and all(l.startswith("PACKAGE      lakefile.toml") for l in found), (toml, found))
+
+    def test_module_outside_the_scanned_folders(self):
+        p = self.world()
+        p.path("lakefile.toml").write_text(LAKEFILE + '\n[[lean_lib]]\nname = "Hidden"\nsrcDir = "elsewhere"\n')
+        p.write("elsewhere/Hidden.lean", "theorem Hidden.fact : (1 : Nat) = 1 := rfl\n")
+        p.edit("Papers/P/Statements.lean", "import Papers.P.Lemmas", "import Papers.P.Lemmas\nimport Hidden")
+        code, st, out = p.check()
+        self.assertEqual(code, 1, out)
+        self.assertEqual([l.split()[0:2] for l in problems(out)], [["UNSCANNED", "Hidden"]], out)
+        self.assertEqual(st, {c: "UNTRUSTED" for c in CLAIMS}, out)
+
+    def test_vendored_library_is_fine(self):
+        p = self.world()
+        p.path("lakefile.toml").write_text(LAKEFILE + '\n[[lean_lib]]\nname = "Borrowed"\nsrcDir = "vendor/borrowed"\n')
+        p.write("vendor/borrowed/Borrowed.lean", "theorem Borrowed.fact : (1 : Nat) = 1 := rfl\n")
+        p.edit("Papers/P/Statements.lean", "import Papers.P.Lemmas", "import Papers.P.Lemmas\nimport Borrowed")
+        p.edit("Papers/P/Statements.lean", PLAIN, "theorem plain : (2 : Nat) + 2 = 4 := by have := Borrowed.fact; rfl")
+        code, st, out = p.check()
+        self.assertEqual((code, st), (0, {c: "PROVED" for c in CLAIMS}), out)
+        self.assertIn("Borrowed", json.loads(p.read(".check/replayed.json")))        # and it is replayed
+
+
+class ProgressPage(GateTest):
+    """The progress page never says more than the gate."""
+
+    def page(self, p):
+        code, out = p.run(sys.executable, "tools/progress.py")
+        self.assertEqual(code, 0, out)
+        return p.read("PROGRESS.md"), p.read("progress.html")
+
+    def rows(self, md):
+        return dict(re.findall(r"(?m)^\| `([^`]+)` \| ([A-Z]+) \|", md))
+
+    def test_clean_page(self):
+        p = self.world()
+        md, html = self.page(p)
+        self.assertEqual(self.rows(md), {c: "PROVED" for c in CLAIMS})
+        for text in (md, html):
+            self.assertIn("Statements reviewed by a second agent and frozen", text)
+            self.assertNotIn("confirmed", text)
+            self.assertIn("Computed by Lean: which results are proved and from which axioms", text)
+            self.assertIn("Written by the agents and not checked by Lean", text)
+            self.assertIn("Final review of the statements: not yet done", text)
+            self.assertIn("What is left", text)
+            self.assertIn("pages for the mathematician not yet written", text)
+            self.assertNotIn("runner", text.lower())
+        self.assertIn('http-equiv="refresh"', html)
+        self.assertRegex(md, r"Results proved or defined +█+ +8 of 8")
+        self.assertRegex(md, r"Statements reviewed by a second agent and frozen +█+ +8 of 8")
+        self.assertRegex(md, r"Statements written in Lean +█+ +8 of 8")
+        self.assertEqual(bars(md), [(8, 8), (8, 8), (8, 8)])
+        self.assertEqual(html_bars(html), [(8, 8), (8, 8), (8, 8)])
+        self.assertRegex(md, r"Library theorems +█+ +1 of 1 proved")
+        p.write("sources/p/FINAL-REVIEW.md", "  \n")
+        self.assertIn("Final review of the statements: not yet done", self.page(p)[0])
+        p.write("sources/p/FINAL-REVIEW.md", "Round 1: every statement read against the paper.\n")
+        md, html = self.page(p)
+        self.assertIn("Final review of the statements: done.", md)
+        self.assertIn("Final review of the statements: done.", html)
+
+    def test_no_proved_row_with_a_shortcut(self):
+        p = self.world()
+        p.write("Papers/P/Cut.lean", "unsafe def P.cut : Nat := 1\n")
+        md, html = self.page(p)
+        self.assertEqual(self.rows(md), {c: "UNTRUSTED" for c in CLAIMS})
+        self.assertNotIn("PROVED", md.replace("UNPROVED", ""))
+        self.assertNotIn("PROVED", html)
+        self.assertNotIn('class="ok"', html)
+        self.assertIn("2 problem(s) found", md)
+        self.assertIn("SHORTCUT     Papers/P/Cut.lean:1", md)
+        self.assertIn("UNSAFE       P.cut", md)
+        self.assertEqual(bars(md), [(0, 8), (8, 8), (8, 8)])
+        self.assertRegex(md, r"Results proved or defined +░+ +0 of 8")
+        self.assertRegex(md, r"Library theorems +░+ +0 of 1 proved")
+        self.assertRegex(md, r"Intermediate steps +░+ +0 of \d+ proved")
+
+    def test_no_proved_row_with_a_failed_replay(self):
+        p = smuggled(self.world())
+        md, html = self.page(p)
+        self.assertEqual(self.rows(md), {c: "UNTRUSTED" for c in CLAIMS + ["P.from_nothing"]})
+        self.assertNotIn("PROVED", html)
+        self.assertIn("UNCHECKED    Papers.P.Smuggle", md)
+        self.assertRegex(md, r"Results proved or defined +░+ +0 of 9")
+
+    def test_page_says_what_the_gate_says(self):
+        p = self.world()
+        p.edit("Papers/P/Statements.lean", PLAIN, "theorem plain : (2 : Nat) + 2 = 2 + 2 := rfl")              # CHANGED
+        p.edit("Papers/P/Statements.lean", "theorem c_direct : code .red = 0 := rfl", "theorem c_direct : code .red = 0 := by sorry")
+        lock = json.loads(p.read("sources/p/claims.lock.json"))
+        del lock["claims"]["P.s_far"]                                                                         # UNFROZEN
+        p.path("sources/p/claims.lock.json").write_text(json.dumps(lock))
+        p.write("sources/p/claims.txt", "".join(c + "\n" for c in CLAIMS + ["P.top", "P.no_such_theorem"]))
+        p.write("sources/p/RESULTS.md", results_table(CLAIMS + ["P.top", "P.no_such_theorem"]))
+        p.review(["P.top"])
+        self.assertEqual(p.gate("p", "--freeze", "P.top")[0], 0)                                              # DEFINED
+        code, st, out = p.check()
+        self.assertEqual(st, dict({c: "PROVED" for c in CLAIMS}, **{"P.plain": "CHANGED", "P.c_direct": "OPEN",
+                         "P.s_far": "UNFROZEN", "P.top": "DEFINED", "P.no_such_theorem": "MISSING"}), out)
+        md, html = self.page(p)
+        self.assertEqual(self.rows(md), st)
+        for c in st:
+            self.assertRegex(html, r"<code>" + re.escape(c) + r'</code></td><td class="[a-z]*">' + st[c] + "<")
+        self.assertIn("5 theorem(s) proved, 1 definition(s) in place", md)
+        self.assertEqual(bars(md), [(6, 10), (7, 10), (9, 10)])       # reviewed: not CHANGED, UNFROZEN, MISSING; written: not MISSING
+        self.assertEqual(html_bars(html), bars(md))
+        self.assertIn("1 of the paper's results are not yet written in Lean, or their row in RESULTS.md names no claim: Lemma 10.", md)
+        self.assertIn("the statement itself", md)
+
+    def test_reviewed_count_needs_the_review_row(self):
+        p = self.world()
+        p.write("sources/p/REVIEW.md", "")
+        md, html = self.page(p)
+        self.assertEqual(bars(md), [(0, 8), (0, 8), (8, 8)])
+        self.assertEqual(self.rows(md), {c: "UNREVIEWED" for c in CLAIMS})
+        self.assertNotIn('class="ok"', html)
+        self.assertNotIn("PROVED", html)
+        self.assertIn("0 theorem(s) proved, 0 definition(s) in place", md)
+        self.assertIn("8 frozen claim(s) with no review row", md)
+        self.assertIn("paper p: 0 of 8 results proved", md)
+
+    def test_page_when_the_project_does_not_build(self):
+        p = self.world()
+        p.edit("Papers/P/Statements.lean", PLAIN, "theorem plain : (2 : Nat) + 2 = 5 := rfl")
+        md, html = self.page(p)
+        for text in (md, html):
+            self.assertIn("cannot be computed right now", text)
+            self.assertNotIn("PROVED", text)
+            self.assertNotIn(str(p.root), text)
+            self.assertNotIn(str(pathlib.Path.home()), text)
+
+
+def finished(p, paper="p", claims=CLAIMS):
+    """Turn the frozen world into a finished paper: everything `--status` asks for is on file."""
+    p.write(f"sources/{paper}/RESULTS.md", results_table(claims, "| Remark 9 | main.tex:9 | | | cited background: [3] |\n"))
+    p.write(f"sources/{paper}/FINAL-REVIEW.md", "Round 2 found nothing.\n")
+    p.write(f"sources/{paper}/second-opinion/section-1.md", "Referee report: MATCH on every item.\n")
+    for page in ("MAIN-STATEMENTS.md", "CORRECTIONS.md", "DIFFERENT-PROOFS.md", "HOW-TO-READ.md", "HOW-TO-VERIFY.md",
+                 "RESOURCES.md", "HOW-IT-WAS-MADE.md"):
+        p.write(page, f"# {page}\n\nWritten.\n")
+    return p
+
+class Finished(GateTest):
+    """`--status`: the finish checklist. Empty files do not count."""
+
+    def status(self, p):
+        code, out = p.gate("--status")
+        return code, out
+
+    def test_finished(self):
+        p = finished(self.world())
+        code, out = self.status(p)
+        self.assertEqual(code, 0, out)
+        self.assertTrue(out.startswith("Finished"), out)
+        md = (p.run(sys.executable, "tools/progress.py"), p.read("PROGRESS.md"))[1]
+        self.assertIn("Nothing that a program can check is left", md)
+
+    def test_bare_project_is_not_finished(self):
+        p = self.world()
+        code, out = self.status(p)
+        self.assertEqual(code, 1, out)
+        for why in ("no final review on file", "no skeptical-referee report on file", "pages for the mathematician not yet written: "
+                    "MAIN-STATEMENTS.md, CORRECTIONS.md, DIFFERENT-PROOFS.md, HOW-TO-READ.md, HOW-TO-VERIFY.md, RESOURCES.md, HOW-IT-WAS-MADE.md"):
+            self.assertIn(why, out)
+
+    FILES = {"sources/p/FINAL-REVIEW.md": "no final review on file", "sources/p/second-opinion/section-1.md":
+             "no skeptical-referee report on file", "Papers/P/Sanity.lean": "Papers/P/Sanity.lean, the tests of the definitions, is missing or has no test",
+             **{page: "pages for the mathematician not yet written: " + page for page in
+                ("MAIN-STATEMENTS.md", "CORRECTIONS.md", "DIFFERENT-PROOFS.md", "HOW-TO-READ.md", "HOW-TO-VERIFY.md", "RESOURCES.md", "HOW-IT-WAS-MADE.md")}}
+
+    def only(self, p, why):
+        """`--status`, from the command line, gives exactly one reason, and it is this one."""
+        code, out = self.status(p)
+        self.assertEqual(code, 1, out)
+        self.assertEqual(len(reasons(out)), 1, out)
+        self.assertIn(why, reasons(out)[0])
+
+    def fine(self, p):
+        code, out = self.status(p)
+        self.assertEqual((code, reasons(out)), (0, []), out)
+        self.assertTrue(out.startswith("Finished"), out)
+
+    def empty_file(self, rel):
+        p, why = finished(self.world()), self.FILES[rel]
+        p.path(rel).write_text(" \n \n" if rel.endswith(".lean") else " \n\t\n")       # nothing but white space
+        self.only(p, why)
+        p.path(rel).unlink()
+        self.only(p, why)
+
+    def test_file_with_nothing_in_it(self):
+        p = finished(self.world())
+        p.path("HOW-TO-READ.md").write_text("")
+        self.only(p, self.FILES["HOW-TO-READ.md"])
+
+    def test_the_pages_checked_are_the_ones_in_the_gate(self):
+        m = self.project(Project({}, [])).module()
+        self.assertEqual({page for page in self.FILES if "/" not in page}, set(m.PAGES))
+
+    def test_tests_inside_comments_are_not_tests(self):
+        p = finished(self.world())
+        p.write("Papers/P/Sanity.lean", "import Papers.P.Defs\n-- example : True := trivial\n/-\nexample : True := trivial\ntheorem t : True := trivial\n-/\n"
+                "#check P.«top»\n#check \"\nexample : True := trivial\n\"\n")
+        self.only(p, "Papers/P/Sanity.lean, the tests of the definitions, is missing or has no test")
+
+    def test_empty_final_review_from_the_command_line(self):
+        p = finished(self.world())
+        p.write("sources/p/FINAL-REVIEW.md", "\n")
+        code, out = self.status(p)
+        self.assertEqual(code, 1, out)
+        self.assertEqual(out.strip().splitlines(), ["Not finished yet:", "  - paper p: no final review on file (sources/p/FINAL-REVIEW.md)"])
+
+    def test_review_rows_are_required(self):
+        p = finished(self.world())
+        rows = p.read("sources/p/REVIEW.md")
+        p.write("sources/p/REVIEW.md", rows.replace("| `P.plain` | Faithful |", "| `P.plain` | Differs |"))
+        code, out = self.status(p)
+        self.assertEqual(code, 1, out)
+        self.assertIn("paper p: 1 frozen claim(s) with no review row for the frozen statement in REVIEW.md", out)
+        self.assertIn("P.plain", out)
+        p.write("sources/p/REVIEW.md", "\n")
+        code, out = self.status(p)
+        self.assertIn("paper p: 8 frozen claim(s) with no review row", out)
+
+    def test_other_reasons(self):
+        p = finished(self.world())
+        self.fine(p)
+        p.write("issues/open/0007-statement.md", "# Theorem 2 looks weaker than the paper\n\n- kind: statement review\n")
+        self.only(p, "1 open issue(s) about a statement, a definition or the paper")
+        p.path("issues/open/0007-statement.md").unlink()
+        p.write("issues/open/0008-build.md", "# lake is slow\n\n- kind: tooling\n")
+        self.fine(p)
+        p.path("Papers/Example").mkdir()
+        self.only(p, "the template's example is still here")
+        p.path("Papers/Example").rmdir()
+        p.write("sources/example/claims.txt", "")
+        self.only(p, "the template's example is still here")
+        shutil.rmtree(p.path("sources/example"))
+        p.path("Papers/Q").mkdir()
+        self.only(p, "Papers/Q/Sanity.lean, the tests of the definitions, is missing")
+        p.path("Papers/Q").rmdir()
+        p.edit("sources/p/RESULTS.md", "| Remark 9 | main.tex:9 | | | cited background: [3] |", "| Remark 9 | main.tex:9 | | not started | |")
+        self.only(p, "paper p: 8 of 9 results proved (the rows of RESULTS.md that need a claim); not done: Remark 9 (no Lean name)")
+
+    def test_unproved_work_is_not_finished(self):
+        p = finished(self.world())
+        p.edit("Library/Basic.lean", "  unfold twice; omega", "  sorry")               # no claim depends on it
+        code, out = self.status(p)
+        self.assertEqual(code, 1, out)
+        self.assertEqual(reasons(out), ["1 declaration(s) of this project still rest on `sorry`: twice_eq",
+                                        "the build reports `sorry` in 1 place(s): Library/Basic.lean:3",
+                                        "1 `sorry` or `admit` left in the text of Library/ or Papers/"])
+        p.edit("Library/Basic.lean", "  sorry", "  unfold twice; omega")
+        lock = json.loads(p.read("sources/p/claims.lock.json"))
+        del lock["claims"]["P.plain"]
+        p.path("sources/p/claims.lock.json").write_text(json.dumps(lock))
+        code, out = self.status(p)
+        self.assertEqual(reasons(out), ["paper p: 7 of 8 results proved (the rows of RESULTS.md that need a claim); "
+                                        "not done: Lemma 8 (P.plain is UNFROZEN)"])
+
+    def test_problems_are_not_finished(self):
+        p = finished(self.world())
+        p.write("Papers/P/Cut.lean", "unsafe def P.cut : Nat := 1\n")
+        code, out = self.status(p)
+        self.assertEqual(code, 1, out)
+        self.assertIn("2 problem(s) reported by the gate", out)
+        self.assertIn("paper p: 0 of 8 results proved", out)
+
+    def test_only_the_example_is_not_finished(self):
+        p = finished(self.world())
+        shutil.move(str(p.path("sources/p")), str(p.path("sources/example")))
+        code, out = self.status(p)
+        self.assertEqual(code, 1, out)
+        self.assertIn("no paper has its results listed yet", out)
+
+
+def problem(out, word, *parts):
+    """Whether the gate printed a problem line starting with `word` that mentions every one of `parts`."""
+    return any(l.startswith(word + " ") and all(x in l for x in parts) for l in problems(out))
+
+def reasons(out):
+    """The reasons `--status` lists."""
+    return [l[4:] for l in out.splitlines() if l.startswith("  - ")]
+
+BARS = ("Results proved or defined", "Statements reviewed by a second agent and frozen", "Statements written in Lean")
+
+def bars(md):
+    """The three bars of a paper on the progress page, in order: [(done, total), …]."""
+    found = {m.group(1): (int(m.group(2)), int(m.group(3)))
+             for m in re.finditer(r"(?m)^(" + "|".join(BARS) + r") +\S+ +(\d+) of (\d+) ", md)}
+    return [found.get(b) for b in BARS]
+
+def html_bars(page):
+    """The same from progress.html."""
+    found = {m.group(1): (int(m.group(2)), int(m.group(3)))
+             for m in re.finditer(r"<span>([^<]+)</span><div class=\"t\"><i [^>]*></i></div><b>(\d+) of (\d+) \(", page)}
+    return [found.get(b) for b in BARS]
+
+def claims_are(p, text, paper="p"):
+    """Write claims.txt, and take out of REVIEW.md the rows of claims that are no longer listed (the gate asks
+    for that: a review file has rows for claims only)."""
+    p.write(f"sources/{paper}/claims.txt", text)
+    review = p.path(f"sources/{paper}/REVIEW.md")
+    if review.exists():
+        listed = {l.strip() for l in text.splitlines()}
+        rows = review.read_text().splitlines(keepends=True)
+        review.write_text("".join(l for l in rows if not l.startswith("| `") or l.split("`")[1] in listed))
+
+def with_claims(p, names, paper="p"):
+    claims_are(p, "".join(c + "\n" for c in names), paper)
+
+def freeze(p, names, paper="p"):
+    """Review and freeze `names` (they must be listed in claims.txt already)."""
+    p.review(names, paper=paper)
+    code, out = p.gate(paper, "--freeze", *names)
+    assert code == 0, out
+
+
+class Partial(GateTest):
+    """A `partial def` is compiled to an opaque constant: the kernel never sees the body that was written."""
+    LOOP = "partial def loop (n : Nat) : Nat := if n = 0 then 0 else loop (n - 1) + 1"
+
+    def test_partial_claim_is_never_defined_or_proved(self):
+        p = self.world()
+        p.edit("Papers/P/Defs.lean", "def unrelated", self.LOOP + "\ndef unrelated")
+        p.edit("Papers/P/Statements.lean", "end P", "theorem uses_partial (n : Nat) : loop n = loop n := rfl\nend P")
+        with_claims(p, CLAIMS + ["P.loop", "P.uses_partial"])
+        p.review(["P.loop", "P.uses_partial"])
+        p.gate("p", "--freeze", "P.loop", "P.uses_partial")
+        code, st, out = p.check()
+        self.assertEqual(code, 1, out)
+        self.assertEqual((st["P.loop"], st["P.uses_partial"]), ("NONSTANDARD", "NONSTANDARD"), out)
+        self.assertIn("`unsafe` or `partial` definition", note(out, "P.loop"))
+        self.assertIn("`unsafe` or `partial` definition", note(out, "P.uses_partial"))
+        self.assertNothingProved(out)
+        self.assertTrue(problem(out, "UNSAFE", "P.loop", "`partial`", "Papers.P.Defs"), out)
+        self.assertIn(f"SHORTCUT     Papers/P/Defs.lean:30   ({PARTIAL})", out)
+        # The body is not what the kernel holds: no edit of it may make these claims count.
+        p.edit("Papers/P/Defs.lean", "else loop (n - 1) + 1", "else loop (n - 1) + 2")
+        code, st, out = p.check()
+        self.assertEqual((st["P.loop"], st["P.uses_partial"]), ("NONSTANDARD", "NONSTANDARD"), out)
+        self.assertNothingProved(out)
+
+    def test_partial_definition_that_no_claim_uses(self):
+        p = self.world()
+        p.edit("Papers/P/Defs.lean", "def unrelated", self.LOOP + "\ndef unrelated")
+        code, st, out = p.check()
+        self.assertEqual(code, 1, out)
+        self.assertTrue(problem(out, "UNSAFE", "P.loop", "`partial`"), out)
+        self.assertEqual(st, {c: "UNTRUSTED" for c in CLAIMS}, out)
+
+    def test_recursive_definitions_are_not_partial(self):
+        """Lean keeps an unchecked copy of every recursive definition for the compiler (`f._unsafe_rec`). That
+        is not a `partial` definition: the kernel has the real one."""
+        p = self.world()
+        p.edit("Papers/P/Defs.lean", "def unrelated", "def count : Nat → Nat\n  | 0 => 0\n  | n + 1 => count n + 1\n"
+               "def halves (n : Nat) : Nat := if h : n = 0 then 0 else halves (n / 2) + 1\ntermination_by n\ndecreasing_by omega\n"
+               "def unrelated")
+        code, st, out = p.check()
+        self.assertEqual((code, problems(out)), (0, []), out)
+        self.assertEqual(st, {c: "PROVED" for c in CLAIMS}, out)
+
+
+class Environment(GateTest):
+    """What Lean's environment says about the project's own declarations, whatever the text looks like."""
+
+    FLAGGED = {
+        "unsafe": ("unsafe def P.cut : Nat := 1\n", "`unsafe`"),
+        "partial": ("partial def P.cut (n : Nat) : Nat := P.cut (n + 1)\n", "`partial`"),
+        "implemented_by": ("def P.quick (n : Nat) : Nat := n\n@[implemented_by P.quick] def P.cut (n : Nat) : Nat := n + 0\n", "`implemented_by`"),
+        "extern": ('@[extern "cut_extern"] def P.cut (n : Nat) : Nat := n\n', "`extern`"),
+        "extern_among_attributes": ('@[inline, extern "cut_extern"] def P.cut (n : Nat) : Nat := n\n', "`extern`"),
+        "extern_added_later": ('def P.cut (n : Nat) : Nat := n\nattribute [extern "cut_extern"] P.cut\n', "`extern`"),
+    }
+
+    def flagged(self, name):
+        text, what = self.FLAGGED[name]
+        p = self.world()
+        p.write("Papers/P/Cut.lean", text)
+        code, st, out = p.check()
+        self.assertEqual(code, 1, out)
+        self.assertTrue(problem(out, "UNSAFE", "P.cut ", what, "Papers.P.Cut"), out)
+        self.assertEqual(st, {c: "UNTRUSTED" for c in CLAIMS}, out)
+        # The same with the text scan switched off: the environment alone is enough.
+        m = p.module()
+        m.SHORTCUTS = []
+        found = m.problems(m.facts([]))
+        self.assertTrue(found and all(l.startswith("UNSAFE ") for l in found), found)
+
+    def test_constant_filled_in_by_initialize(self):
+        """`initialize` leaves an opaque constant whose value in the kernel is arbitrary. A project may use it to
+        register a simp set, so it is no problem by itself; a claim that is one, or rests on one, does not count."""
+        p = self.world()
+        p.write("Papers/P/Init.lean", "initialize P.five : Nat ← pure 5\ntheorem P.about_five : P.five = P.five := rfl\n")
+        code, st, out = p.check()
+        self.assertEqual((code, problems(out)), (0, []), out)
+        self.assertEqual(st, {c: "PROVED" for c in CLAIMS}, out)
+        with_claims(p, CLAIMS + ["P.five", "P.about_five"])
+        p.review(["P.five", "P.about_five"])
+        p.gate("p", "--freeze", "P.five", "P.about_five")
+        code, st, out = p.check()
+        self.assertEqual(code, 1, out)
+        self.assertEqual((st["P.five"], st["P.about_five"], st["P.plain"]), ("NONSTANDARD", "NONSTANDARD", "PROVED"), out)
+        self.assertIn("filled in by `initialize`", note(out, "P.five"))
+
+    def test_native_decide_in_a_theorem_that_is_not_a_claim(self):
+        """`decide` with native evaluation leaves an axiom of its own behind, in this project's file."""
+        p = self.world()
+        p.write("Papers/P/Cut.lean", "theorem P.cut : (2 : Nat) + 2 = 4 := by\n  decide (config := { native :=\n    true })\n")
+        code, st, out = p.check()
+        self.assertEqual(code, 1, out)
+        self.assertTrue(problem(out, "AXIOM", "P.cut._native.decide.ax_1_1", "Papers.P.Cut"), out)
+        self.assertEqual(st, {c: "UNTRUSTED" for c in CLAIMS}, out)
+
+for _name in Environment.FLAGGED:
+    setattr(Environment, "test_flagged_" + _name, (lambda n: lambda self: self.flagged(n))(_name))
+
+
+class Lexing(GateTest):
+    """Comments and strings are found by Lean 4's lexical rules, and one that never ends is reported."""
+
+    # (Lean text, is MARK in the text with comments blanked, is it still there with strings blanked too)
+    CASES = [
+        ("def P.«/-» : Nat := 1\nMARK", True, True),
+        ("def «a\"b» := 1 MARK \"x\"", True, True),
+        ("'\"' \"--\" MARK", True, True),
+        ("'\\\"' \"--\" MARK", True, True),
+        ("'\\'' \"--\" MARK", True, True),
+        ("'\\\\' \"--\" MARK", True, True),
+        ("'\\x41' '\\u0041' \"--\" MARK", True, True),
+        ("'-' '-' MARK", True, True),
+        ("x' \"--\" MARK", True, True),
+        ("f '' s MARK", True, True),
+        ("f '' s -- MARK", False, False),
+        ("r#\"\\\"# \"--\" MARK", True, True),
+        ("r\"\\\" \"--\" MARK", True, True),
+        ("r##\"a \"# b\"## \"--\" MARK", True, True),
+        ("bar\"--\" MARK", True, True),
+        ("bar\"\\\"--\" MARK", True, True),                    # `bar"\"--"`: the r of `bar` does not make it a raw string
+        ("x'\"'\"--\" MARK", False, False),                    # `x'"'"--"`: the prime belongs to `x`, so `"'"` is a string
+        ("s!\"{n}{\"--\"}\" MARK", True, True),
+        ("s! \"{n}{\"--\"}\" MARK", True, True),
+        ("m!\"a {x} b\" \"--\" MARK", True, True),
+        ("s!\"{n /- \" -/}\" MARK", True, True),
+        ("s!\"{ {x with a := \"}\"} }\" MARK", True, True),
+        ("s!\"\\{ -- }\" MARK", True, True),
+        ("s!\"{MARK}\"", True, True),
+        ("s!\"MARK {n}\"", True, False),
+        ("\"a\\\n   b\" \"--\" MARK", True, True),
+        ("\"a \\\" -- b\" MARK", True, True),
+        ("\"\\\\\" -- MARK\"", False, False),
+        ("\"{\" MARK", True, True),
+        ("/- a /- b -/ c -/ MARK", True, True),
+        ("/-- doc /- x -/ y -/ MARK", True, True),
+        ("/-! mod doc -/ MARK", True, True),
+        ("-- \"\nMARK", True, True),
+        ("/- \" -/ MARK", True, True),
+        ("/- «/- -/ -/ MARK", True, True),
+        ("a -- MARK", False, False),
+        ("a --MARK\n", False, False),
+        ("/- MARK -/", False, False),
+        ("/- a /- b -/ MARK -/", False, False),
+        ("/-- MARK -/", False, False),
+        ("def a := 'x' -- MARK", False, False),
+        ("\"MARK\"", True, False),
+        ("r#\"MARK\"#", True, False),
+        ("\"a\" MARK \"b\"", True, True),
+    ]
+    OPEN = [("/- x", "comment"), ("a\n/- a /- b -/\nc", "comment"), ("\"abc", "string"), ("r#\"abc\"", "string"),
+            ("s!\"{x\"", "string"), ("s!\"{x", "string"), ("/-- doc", "comment")]
+
+    def test_lexing(self):
+        m = self.project(Project({}, [])).module()
+        for text, with_strings, without in self.CASES:
+            for strings, expected in ((True, with_strings), (False, without)):
+                got, open_at = m.lex(text, strings=strings)
+                self.assertEqual("MARK" in got, expected, (text, strings, got))
+                self.assertEqual(got.count("\n"), text.count("\n"), text)             # line numbers are kept
+                self.assertEqual(open_at, [], text)
+        for text, what in self.OPEN:
+            got, open_at = m.lex(text)
+            self.assertEqual(len(open_at), 1, text)
+            self.assertIn(what, open_at[0][1], text)
+        self.assertEqual(m.lex("a\n/- a /- b -/\nc")[1][0][0], 2)                       # the line where it starts
+
+    def test_the_cases_are_lean(self):
+        """Lean itself reads the samples above the same way: each compiles, with MARK where it is said to be."""
+        p = self.unfrozen()
+        p.write("Papers/P/Lex.lean", "\n".join([
+            "def P.«/-» : Nat := 1", "def P.q1 : Char := '\\\"'", "def P.q2 : Char := '\"'", "def P.q3 : Char := '\\''",
+            "def P.q4 : Char := '\\\\'", "def P.q5 : Char := '\\x41'", "def P.r1 : String := r#\"\\\"#", "def P.r2 : String := r\"\\\"",
+            "def P.r3 : String := r##\"a \"# b\"##", "def P.s1 (n : Nat) : String := s!\"{n}{\"--\"}\"",
+            "def P.s2 (n : Nat) : String := s! \"{n}{\"--\"}\"", "def P.s3 (n : Nat) : String := s!\"{n /- \" -/}\"",
+            "def P.s4 : String := \"a\\\n   b\"", "def P.s5 : String := \"{\"", "def P.s6 : String := s!\"\\{ -- }\"",
+            "/-- doc /- inner -/ still doc -/", "def P.d1 : Nat := 1", "def P.x' : Nat := 1", "def P.y : Nat := P.x'",
+            "def P.s7 (x : Nat × Nat) : String := s!\"{ {x with fst := \"}\".length}.1 }\"",
+            "#guard P.r1 == \"\\\\\" && P.r2 == \"\\\\\" && P.r3 == \"a \\\"# b\" && P.s1 0 == \"0--\" && P.s2 0 == \"0--\" && P.s3 1 == \"1\"",
+            "#guard P.s4 == \"ab\" && P.s6 == \"{ -- }\" && P.s7 (0, 0) == \"1\" && P.q1 == P.q2 && P.q5 == 'A'", ""]))
+        code, st, out = p.check()
+        self.assertEqual((code, problems(out)), (0, []), out)
+
+    def test_comment_or_string_that_never_ends(self):
+        """Not compiled (Lean would refuse them): files under vendor/ are scanned whether or not they are built."""
+        p = self.world()
+        p.path("vendor/Lib").mkdir(parents=True)
+        p.path("vendor/Lib/Open.lean").write_text("theorem a : True := trivial\n/- never closed\nunsafe def cut : Nat := 1\n")
+        p.path("vendor/Lib/Str.lean").write_text("theorem a : True := trivial\ndef s : String := \"never closed\n")
+        code, st, out = p.check()
+        self.assertEqual(code, 1, out)
+        self.assertIn("SHORTCUT     vendor/Lib/Open.lean:2   (a comment that is never closed", out)
+        self.assertIn("SHORTCUT     vendor/Lib/Str.lean:2   (a string that is never closed", out)
+        self.assertNothingProved(out)
+
+    def test_sorry_after_a_name_in_guillemets(self):
+        """The text search for `sorry` reads the same text as the shortcut scan."""
+        p = self.project(Project({}, []))
+        p.write("Library/A.lean", "def P.«/-» : Nat := 1\ntheorem P.a : True := by sorry\ntheorem P.b : True := by admit\n"
+                "-- sorry\n/- admit -/\ndef P.s : String := \"sorry\"\n")
+        self.assertEqual(p.module().sorries_left(), 2)
+
+
+class Claims(GateTest):
+    """claims.txt names each claim once."""
+
+    def test_duplicate_claims_are_an_error(self):
+        p = finished(self.world())
+        p.write("sources/p/claims.txt", "P.plain\n" * 8)
+        code, st, out = p.check()
+        self.assertNotEqual(code, 0, out)
+        self.assertEqual(st, {}, out)
+        self.assertIn("more than once", out)
+        self.assertIn("P.plain", out)
+        self.assertNotIn("Traceback", out)
+        for args in (("--status",), ("p", "--freeze-all"), ("p", "--fingerprint")):
+            code, out = p.gate(*args)
+            self.assertNotEqual(code, 0, out)
+            self.assertIn("more than once", out)
+            self.assertNotIn("Finished", out)
+        code, out = p.run(sys.executable, "tools/progress.py")
+        md = p.read("PROGRESS.md")
+        self.assertIn("more than once", md)
+        self.assertNotIn("8 of 8", md)
+        self.assertNotIn("100%", md)
+
+    def test_one_declaration_listed_under_two_spellings(self):
+        """Lean finds `P.plain` under `P.«plain»` too. Listed under both it would count as two claims, and a
+        review row for one spelling would say nothing about the other: the gate reports nothing until one goes."""
+        p = finished(self.world())
+        claims = p.read("sources/p/claims.txt")
+        p.write("sources/p/claims.txt", claims + "P.«plain»\n")
+        code, st, out = p.check()
+        self.assertNotEqual(code, 0, out)
+        self.assertEqual(st, {}, out)
+        self.assertIn("claims.txt lists one declaration under more than one name: P.plain and P.«plain»", out)
+        self.assertNotIn("Traceback", out)
+        for args in (("--status",), ("p", "--freeze-all"), ("p", "--fingerprint")):
+            code, out = p.gate(*args)
+            self.assertNotEqual(code, 0, out)
+            self.assertIn("more than one name", out)
+            self.assertNotIn("Finished", out)
+        # Under the other spelling alone it is that claim, and the rows written for `P.plain` are not about it.
+        p.write("sources/p/claims.txt", claims.replace("P.plain\n", "P.«plain»\n", 1))
+        code, st, out = p.check()
+        self.assertEqual((code, st["P.«plain»"]), (1, "UNFROZEN"), out)
+        self.assertNothingProvedOrSilent(out)
+        self.assertIn("a row for `P.plain`, which claims.txt does not list", out)
+
+    def test_a_review_row_under_another_spelling_is_not_passed_over(self):
+        p = finished(self.world())
+        self.assertEqual(p.check()[0], 0)
+        fp = p.gate("p", "--fingerprint", "P.plain")[1].split()[0]
+        for name in ("P.«plain»", "_root_.P.plain"):
+            q = self.project(p.copy())
+            with open(q.path("sources/p/REVIEW.md"), "a") as f:
+                f.write(f"\nSecond round:\n\n| Lean name | Verdict | Fingerprint |\n|---|---|---|\n| `{name}` | Differs | `{fp}` |\n")
+            code, st, out = q.check()
+            self.assertEqual((code, st["P.plain"]), (1, "UNREVIEWED"), out)
+            self.assertIn(f"a row for `{name}`, which claims.txt does not list", out)
+            self.assertNotIn("Finished", q.gate("--status")[1])
+
+    def test_comments_and_blank_lines(self):
+        p = self.world()
+        claims_are(p, "# the paper's results\n\n  # indented comment\nP.plain\n   P.d_claim  \n\n")
+        code, st, out = p.check()
+        self.assertEqual((code, st), (0, {"P.plain": "PROVED", "P.d_claim": "PROVED"}), out)
+
+
+class Rows(GateTest):
+    """The paper's results are the rows of RESULTS.md; a row is done only through the claims it names."""
+
+    def status(self, p):
+        return p.gate("--status")
+
+    def page(self, p):
+        code, out = p.run(sys.executable, "tools/progress.py")
+        self.assertEqual(code, 0, out)
+        return p.read("PROGRESS.md"), p.read("progress.html")
+
+    def test_rows_without_a_claim_are_not_hidden_by_extra_claims(self):
+        """Nine rows, three of them never stated in Lean; eight proved claims, two of them named by no row."""
+        p = finished(self.world())
+        p.edit("Papers/P/Statements.lean", "end P", "theorem plain_as_printed : (2 : Nat) + 2 = 4 := rfl\n"
+               "theorem headline : (2 : Nat) + 2 = 4 ∧ top 1 = 2 := ⟨rfl, rfl⟩\nend P")
+        six = CLAIMS[:6]
+        with_claims(p, six + ["P.plain_as_printed", "P.headline"])
+        p.write("sources/p/RESULTS.md", results_table(six, "| Lemma 7 | main.tex:7 | | not started | |\n"
+                                                           "| Lemma 8 | main.tex:8 | `P.c_far` | stated | |\n"
+                                                           "| Lemma 9 | main.tex:9 | – | not started | |\n"))
+        freeze(p, ["P.plain_as_printed", "P.headline"])
+        code, st, out = p.check()
+        self.assertEqual((code, set(st.values()), len(st)), (0, {"PROVED"}, 8), out)
+        code, out = self.status(p)
+        self.assertEqual(code, 1, out)
+        self.assertIn("paper p: 6 of 9 results proved", out)
+        self.assertRegex(out, r"Lemma 7 \(no Lean name")
+        self.assertRegex(out, r"Lemma 8 \(P\.c_far is not listed in claims\.txt")
+        self.assertRegex(out, r"Lemma 9 \(no Lean name")
+        self.assertIn("paper p: 2 claim(s) of claims.txt that no row of RESULTS.md names: P.plain_as_printed, P.headline. "
+                      "Every claim must be accounted for by a row", out)
+        self.assertNotIn("Not counted", out)
+        md, html = self.page(p)
+        self.assertEqual(bars(md), [(6, 9), (6, 9), (6, 9)])               # out of the rows, not out of the claims
+        self.assertEqual(html_bars(html), [(6, 9), (6, 9), (6, 9)])
+        self.assertIn("6 of 9 (67%)", html)
+        self.assertRegex(md, r"named by no row of RESULTS\.md.*`P\.plain_as_printed`, `P\.headline`")
+
+    def test_a_row_with_two_names_needs_both(self):
+        p = finished(self.world())
+        p.write("sources/p/RESULTS.md", results_table(CLAIMS[:6], "| Theorem 7 (i), (ii) | main.tex:7 | `P.c_far`, `P.plain` | proved | |\n"))
+        code, out = self.status(p)
+        self.assertEqual(code, 0, out)
+        p.edit("Papers/P/Statements.lean", PLAIN, "theorem plain : (2 : Nat) + 2 = 4 := by sorry")
+        code, out = self.status(p)
+        self.assertEqual(code, 1, out)
+        self.assertIn("paper p: 6 of 7 results proved", out)
+        self.assertRegex(out, r"Theorem 7 \(i\), \(ii\) \(P\.plain is OPEN\)")
+
+    def test_a_name_cell_with_more_than_names_is_not_done(self):
+        """`P.plain` with a remark beside it, or struck out: the page shows the remark, the row is not done."""
+        for cell in ("`P.plain` (part i only; part ii open)", "~~`P.plain`~~"):
+            p = finished(self.world())
+            p.edit("sources/p/RESULTS.md", "| `P.plain` |", f"| {cell} |")
+            out = not_finished(self, p, "paper p: 7 of 8 results proved", "holds more than Lean names", "that no row of RESULTS.md names: P.plain")
+
+    def test_names_without_backticks(self):
+        """A name without backticks may be shown as something else (`P._x_` is shown as `P.x` in italics), so
+        it is not read: the row is not done, and the gate says to use backticks."""
+        p = finished(self.world())
+        p.write("sources/p/RESULTS.md", RESULTS_HEAD + "".join(f"| Lemma {i} | main.tex:{i} | `{c}` | proved | |\n" for i, c in enumerate(CLAIMS[:6], 1))
+                + "| Theorem 7 | main.tex:7 | P.c_far, P.plain | proved | |\n")
+        not_finished(self, p, "paper p: 6 of 7 results proved", "Theorem 7 (its `Lean name` cell holds more than Lean names", "each between backticks")
+        p.edit("sources/p/RESULTS.md", "| P.c_far, P.plain |", "| `P.c_far`, `P.plain` |")
+        code, out = self.status(p)
+        self.assertEqual(code, 0, out)
+
+    def test_a_row_of_dashes_is_a_row(self):
+        """Only the line under the header is a rule. A whole row of dashes further down is what a second table
+        without a blank line before it looks like, so it is reported; a row with dashes for cells still needs a claim."""
+        p = finished(self.world())
+        p.write("sources/p/RESULTS.md", results_table(CLAIMS, "| - | - | - | - | - |\n"))
+        code, out = self.status(p)
+        self.assertEqual(code, 1, out)
+        self.assertIn("a second line of dashes inside a table", out)
+        p.write("sources/p/RESULTS.md", results_table(CLAIMS, "| Theorem 9 | - | - | - | - |\n"))
+        code, out = self.status(p)
+        self.assertEqual(code, 1, out)
+        self.assertIn("paper p: 8 of 9 results proved", out)
+
+    def test_results_with_no_row_that_needs_a_claim(self):
+        p = finished(self.world())
+        p.write("sources/p/RESULTS.md", RESULTS_HEAD + "| Remark 1 | main.tex:1 | | | no claim: notation |\n")
+        code, out = self.status(p)
+        self.assertEqual(code, 1, out)
+        self.assertIn("paper p: 0 of 0 results proved", out)
+
+    def test_results_file_is_required(self):
+        p = finished(self.world())
+        p.path("sources/p/RESULTS.md").unlink()
+        code, out = self.status(p)
+        self.assertEqual(code, 1, out)
+        self.assertEqual(len(reasons(out)), 1, out)
+        self.assertIn("sources/p/RESULTS.md", out)
+        md, html = self.page(p)
+        self.assertEqual(bars(md), [(0, 0), (0, 0), (0, 0)])
+        self.assertEqual(html_bars(html), [(0, 0), (0, 0), (0, 0)])
+        self.assertIn("The results cannot be counted: sources/p/RESULTS.md is missing", md)
+        self.assertIn("The results cannot be counted: sources/p/RESULTS.md is missing", html)
+        self.assertEqual(ProgressPage.rows(None, md), {c: "PROVED" for c in CLAIMS})       # the claims are still shown
+
+    def test_results_table_that_cannot_be_read(self):
+        p = finished(self.world())
+        rows = "".join(f"| Lemma {i} | `{c}` | |\n" for i, c in enumerate(CLAIMS, 1))
+        for text, why in (("The results are listed in NOTES.md.\n", "no table"),
+                          ("| Result | Name | Notes |\n|---|---|---|\n" + rows, "line 1"),
+                          ("| Result | Lean name | Status |\n|---|---|---|\n" + rows, "line 1"),
+                          (results_table(CLAIMS) + "\nUnnumbered assertions:\n\n| Sentence | Where |\n|---|---|\n| after Thm 1 | main.tex:40 |\n", "line 14"),
+                          (results_table(CLAIMS) + "| Lemma 9 | `P.plain` |\n", "line 11")):
+            p.write("sources/p/RESULTS.md", text)
+            code, out = self.status(p)
+            self.assertEqual(code, 1, (text, out))
+            self.assertEqual(len(reasons(out)), 1, (text, out))
+            self.assertIn("sources/p/RESULTS.md", reasons(out)[0])
+            self.assertIn(why, reasons(out)[0], text)
+
+    def test_columns_are_found_by_their_names(self):
+        """Three columns are enough when they are the right ones; the row without a name is not done."""
+        p = finished(self.world())
+        p.write("sources/p/RESULTS.md", "# Results\n\n|  **Lean Name** | Result | notes |\n|:--|--:|---|\n"
+                + "".join(f"| `{c}` | Lemma {i} | |\n" for i, c in enumerate(CLAIMS, 1)) + "| | Theorem 9 | still to state |\n"
+                + "\n## Unnumbered assertions\n\n| Result | Where | Lean name | Notes |\n|---|---|---|---|\n| after Thm 1 | main.tex:40 | | cited background: [2] |\n")
+        code, out = self.status(p)
+        self.assertEqual(code, 1, out)
+        self.assertEqual(len(reasons(out)), 1, out)
+        self.assertIn("paper p: 8 of 9 results proved", out)
+        self.assertIn("Theorem 9", out)
+        p.edit("sources/p/RESULTS.md", "| | Theorem 9 | still to state |\n", "")
+        code, out = self.status(p)
+        self.assertEqual(code, 0, out)
+
+    def test_only_the_notes_cell_exempts_a_row(self):
+        p = finished(self.world())
+        for row in ("| Theorem 9 | main.tex:9 | | not started | needs the no claim trick of [4] |\n",
+                    "| Theorem 9, no claim | main.tex:9 | | not started | |\n",
+                    "| Theorem 9 | main.tex:9 | | cited background | hard |\n"):
+            p.write("sources/p/RESULTS.md", results_table(CLAIMS, row))
+            code, out = self.status(p)
+            self.assertEqual(code, 1, (row, out))
+            self.assertIn("paper p: 8 of 9 results proved", out)
+            self.assertIn("Theorem 9", out)
+        for row in ("| Remark 9 | main.tex:9 | | | no claim: a remark on notation |\n",
+                    "| Remark 9 | main.tex:9 | | | **Cited background**: [3, Thm 2] |\n",
+                    "| Remark 9 | main.tex:9 | | | `No claim`: notation only |\n",
+                    "| Remark 9 | main.tex:9 | | | _No claim_: notation only |\n",
+                    "| Remark 9 | main.tex:9 | | | __Cited background__: [3] |\n",
+                    "| Remark 9 | main.tex:9 | – | | No claim. |\n",
+                    "| Remark 9 | main.tex:9 | `Nat.add_comm` | | cited background: [3]; in Lean's library |\n"):
+            p.write("sources/p/RESULTS.md", results_table(CLAIMS, row))
+            code, out = self.status(p)
+            self.assertEqual(code, 0, (row, out))
+
+    def test_a_sentence_that_begins_like_a_marker_exempts_nothing(self):
+        """`no claim` and `cited background` leave a row out only as markers. A sentence about the result that
+        happens to begin with those words does not, and neither does a marker beside a name cell that the gate
+        could not read."""
+        p = finished(self.world())
+        for row, why in (("| Theorem 9 | main.tex:9 | | not started | No claims are weakened here |\n", "no Lean name (to leave a row out"),
+                         ("| Theorem 9 | main.tex:9 | | not started | No claim of optimality is made |\n", "no Lean name (to leave a row out"),
+                         ("| Theorem 9 | main.tex:9 | | not started | Cited background is not enough: needs [4] in full |\n", "no Lean name (to leave a row out"),
+                         ("| Theorem 9 | main.tex:9 | | not started | Cited background, but the proof here is new |\n", "no Lean name (to leave a row out"),
+                         ("| Theorem 9 | main.tex:9 | | not started | Cited background (Theorem 2 of [3]), reproved in §3 |\n", "no Lean name (to leave a row out"),
+                         ("| Theorem 9 | main.tex:9 | | not started | No claim. Proof is in Appendix A. |\n", "no Lean name (to leave a row out"),
+                         ("| Theorem 9 | main.tex:9 | | not started | no claim - but see Theorem 2 |\n", "no Lean name (to leave a row out"),
+                         ("| Theorem 9 | main.tex:9 | | not started | *Cited* background; we give a proof here |\n", "no Lean name (to leave a row out"),
+                         ("| Theorem 9 | main.tex:9 | `Nat.add_comm` | | cited background from [3] |\n",
+                          "Nat.add_comm is not listed in claims.txt (to leave a row out of the count, begin its Notes with `no claim:` or `cited background:`)"),
+                         ("| Theorem 9 | main.tex:9 | `P.missing_thm` (still open!) | open | No claim: see the issue |\n", "holds more than Lean names"),
+                         ("| Theorem 9 | main.tex:9 | n/a | | cited background: [3] |\n", "holds more than Lean names")):
+            p.write("sources/p/RESULTS.md", results_table(CLAIMS, row))
+            out = not_finished(self, p, "paper p: 8 of 9 results proved", "Theorem 9", why)
+        m = p.module()
+        for notes, exempt, near in (("no claim", True, False), ("no claim: x", True, False), ("no claim:x", True, False), ("no claim.", True, False),
+                                    ("cited background", True, False), ("cited background: [3]", True, False), ("no claim_: x", True, False),
+                                    ("cited background__: [3]", True, False),
+                                    ("no claim (x)", False, True), ("no claim - notation", False, True), ("cited background [3]", False, True),
+                                    ("cited background, [3]", False, True), ("no claim. see appendix a.", False, True), ("no claim; x", False, True),
+                                    ("no claim :x", False, True), ("no claim_s: x", False, True),
+                                    ("no claims are weakened here", False, True), ("no claim of optimality is made", False, True),
+                                    ("cited background from [3]", False, True), ("cited backgrounds", False, True), ("see no claim: x", False, False)):
+            self.assertEqual((bool(m.EXEMPT.match(notes)), notes.startswith(("no claim", "cited background")) and not m.EXEMPT.match(notes)), (exempt, near), notes)
+
+    def test_written_counts_only_claims_that_exist(self):
+        p = self.world()
+        with_claims(p, CLAIMS + ["P.no_such_theorem"])
+        p.write("sources/p/RESULTS.md", results_table(CLAIMS + ["P.no_such_theorem"]))
+        md, html = self.page(p)
+        self.assertEqual(bars(md), [(8, 9), (8, 9), (8, 9)])
+        self.assertEqual(html_bars(html), [(8, 9), (8, 9), (8, 9)])
+        self.assertIn("<b>8 of 9 (89%)</b>", html)
+
+
+class Withdrawn(GateTest):
+    """A frozen statement counts only while REVIEW.md still backs it."""
+
+    def test_review_withdrawn_after_freezing(self):
+        p = finished(self.world())
+        p.review(["P.plain"], verdict="Differs")
+        code, st, out = p.check()
+        self.assertEqual(code, 1, out)
+        self.assertEqual(st, dict({c: "PROVED" for c in CLAIMS}, **{"P.plain": "UNREVIEWED"}), out)
+        self.assertIn('says "differs"', note(out, "P.plain"))
+        self.assertIn("p: 7 proved, 1 unreviewed of 8 claims", out)
+        code, out = p.run(sys.executable, "tools/progress.py")
+        md, html = p.read("PROGRESS.md"), p.read("progress.html")
+        self.assertEqual(ProgressPage.rows(None, md), st)
+        self.assertEqual(bars(md), [(7, 8), (7, 8), (8, 8)])
+        self.assertEqual(html_bars(html), [(7, 8), (7, 8), (8, 8)])
+        self.assertRegex(html, r'<code>P\.plain</code></td><td class="">UNREVIEWED<')
+        code, out = p.gate("--status")
+        self.assertEqual(code, 1, out)
+        self.assertIn("paper p: 7 of 8 results proved", out)
+        self.assertRegex(out, r"Lemma 8 \(P\.plain is UNREVIEWED\)")
+        p.review(["P.plain"])                                    # reviewed again, and found faithful: nothing to re-freeze
+        code, st, out = p.check()
+        self.assertEqual((code, st), (0, {c: "PROVED" for c in CLAIMS}), out)
+
+    def test_review_row_removed_or_for_another_statement(self):
+        p = self.world()
+        rows = p.read("sources/p/REVIEW.md")
+        mine = next(l for l in rows.splitlines() if "`P.plain`" in l)
+        p.path("sources/p/REVIEW.md").write_text(rows.replace(mine + "\n", ""))
+        code, st, out = p.check()
+        self.assertEqual((code, st["P.plain"], st["P.d_claim"]), (1, "UNREVIEWED", "PROVED"), out)
+        self.assertIn("no row for it in REVIEW.md", note(out, "P.plain"))
+        other = p.fingerprints()["P.d_claim"]
+        p.path("sources/p/REVIEW.md").write_text(rows + f"| `P.plain` | Faithful | `{other}` | |\n")
+        code, st, out = p.check()
+        self.assertEqual((code, st["P.plain"]), (1, "UNREVIEWED"), out)
+        self.assertIn("is for another version", note(out, "P.plain"))
+        p.path("sources/p/REVIEW.md").unlink()
+        code, st, out = p.check()
+        self.assertEqual((code, st), (1, {c: "UNREVIEWED" for c in CLAIMS}), out)
+
+    def test_open_claim_whose_review_was_withdrawn(self):
+        """Still to be proved, and no longer backed by a review: it stays OPEN, and the note says both."""
+        p = self.world()
+        p.edit("Papers/P/Statements.lean", PLAIN, "theorem plain : (2 : Nat) + 2 = 4 := by sorry")
+        p.review(["P.plain"], verdict="Cannot tell")
+        code, st, out = p.check()
+        self.assertEqual(st["P.plain"], "OPEN", out)
+        self.assertIn('says "cannot tell"', note(out, "P.plain"))
+
+
+class Unproved(GateTest):
+    """`--status` is not satisfied while anything compiled from the project rests on `sorry`."""
+
+    def test_admit_in_the_library(self):
+        p = finished(self.world())
+        p.edit("Library/Basic.lean", "  unfold twice; omega", "  admit")               # no claim depends on it
+        code, out = p.gate("--status")
+        self.assertEqual(code, 1, out)
+        self.assertIn("1 declaration(s) of this project still rest on `sorry`: twice_eq", out)
+        self.assertIn("1 `sorry` or `admit` left in the text of Library/ or Papers/", out)
+        self.assertIn("Library/Basic.lean:3", out)                                     # the build's own warning
+
+    def test_admit_in_an_example(self):
+        """An `example` leaves nothing in the compiled file. The build warns about it, on a later run as well."""
+        p = finished(self.world())
+        p.edit("Papers/P/Sanity.lean", "example : top 1 = 2 := rfl", "example : top 1 = 2 := rfl\nexample : top 1 = 999 := by admit")
+        for run in range(2):
+            code, out = p.gate("--status")
+            self.assertEqual(code, 1, (run, out))
+            self.assertIn("the build reports `sorry` in 1 place(s): Papers/P/Sanity.lean:5", out)
+        self.assertNotIn("still rest on", out)
+
+    def test_sorry_the_text_does_not_show(self):
+        """A tactic of the project's own that closes a goal with `sorry`: the words `sorry` and `admit` are
+        nowhere in the text. Lean's environment has it, and so has the build."""
+        p = finished(self.world())
+        p.write("Papers/P/Later.lean", """\
+            import Lean
+            open Lean Elab Tactic
+
+            elab "later" : tactic => do admitGoal (← getMainGoal)
+
+            theorem P.gap : (1 : Nat) = 2 := by later
+            """)
+        code, out = p.gate("--status")
+        self.assertEqual(code, 1, out)
+        self.assertEqual(reasons(out), ["1 declaration(s) of this project still rest on `sorry`: P.gap",
+                                        "the build reports `sorry` in 1 place(s): Papers/P/Later.lean:6"], out)
+
+    def test_sorry_in_the_template_example_is_its_own_reason(self):
+        p = finished(self.world())
+        p.write("Papers/Example/Statements.lean", "theorem Example.stub : (1 : Nat) = 1 := by sorry\n")
+        code, out = p.gate("--status")
+        self.assertEqual(reasons(out), ["the template's example is still here (delete Papers/Example and sources/example)"], out)
+
+
+class Modules(GateTest):
+    """Every compiled module of the project is tied to the source file it was compiled from."""
+
+    def test_module_named_like_a_scanned_file(self):
+        """A library elsewhere provides a module `Defs`. That Papers/P/Defs.lean exists says nothing about it."""
+        p = self.world()
+        p.path("lakefile.toml").write_text(LAKEFILE + '\n[[lean_lib]]\nname = "Defs"\nsrcDir = "elsewhere"\n')
+        p.write("elsewhere/Defs.lean", "theorem Elsewhere.fact : (1 : Nat) = 1 := rfl\n")
+        p.edit("Papers/P/Statements.lean", "import Papers.P.Lemmas", "import Papers.P.Lemmas\nimport Defs")
+        code, st, out = p.check()
+        self.assertEqual(code, 1, out)
+        self.assertEqual([l.split()[0:2] for l in problems(out)], [["UNSCANNED", "Defs"]], out)
+        self.assertIn("elsewhere/Defs.lean", problems(out)[0])
+        self.assertEqual(st, {c: "UNTRUSTED" for c in CLAIMS}, out)
+
+    def test_file_that_lake_build_alone_would_skip(self):
+        """With the paper's library taken out of the default targets, `lake build` no longer compiles its files,
+        and their old compiled files stay behind. The gate compiles every file itself and reads the new ones."""
+        p = self.world()
+        p.path("lakefile.toml").write_text(LAKEFILE.replace('defaultTargets = ["Library", "Papers"]', 'defaultTargets = ["Library"]'))
+        code, st, out = p.check()
+        self.assertEqual((code, st), (0, {c: "PROVED" for c in CLAIMS}), out)
+        p.edit("Papers/P/Statements.lean", PLAIN, "theorem plain : (2 : Nat) + 2 = 2 + 2 := rfl")       # another statement
+        self.assertEqual(p.run("lake", "build")[0], 0)                                         # which lake does not look at
+        code, st, out = p.check()
+        self.assertEqual((code, st), (1, dict({c: "PROVED" for c in CLAIMS}, **{"P.plain": "CHANGED"})), out)
+        p.edit("Papers/P/Statements.lean", "theorem plain : (2 : Nat) + 2 = 2 + 2 := rfl", "theorem plain : (2 : Nat) + 2 = 5 := rfl")
+        for args in (("p",), ("--status",), ("p", "--fingerprint")):
+            code, out = p.gate(*args)
+            self.assertNotEqual(code, 0, out)
+            self.assertEqual(p.statuses(out), {}, out)
+            self.assertIn("The project does not build", out)
+            self.assertIn("Papers/P/Statements.lean", out)
+
+    def test_file_that_belongs_to_no_library(self):
+        p = self.world()
+        p.path("lakefile.toml").write_text(LAKEFILE.replace('globs = ["Papers.+"]', 'globs = ["Papers.P.Defs", "Papers.P.Lemmas", "Papers.P.Sanity"]'))
+        code, st, out = p.check()
+        self.assertNotEqual(code, 0, out)
+        self.assertEqual(st, {}, out)
+        self.assertIn("The project does not build", out)
+        self.assertIn("each must belong to a library of lakefile.toml", out)
+
+    def test_compiled_file_lake_knows_no_source_for(self):
+        """A library is taken out of lakefile.toml, and its compiled file stays behind. A file that imports it
+        still compiles, against the old compiled file, whose source the gate has no way to find."""
+        p = self.world()
+        p.path("lakefile.toml").write_text(LAKEFILE + '\n[[lean_lib]]\nname = "Borrowed"\nsrcDir = "vendor/borrowed"\n')
+        p.write("vendor/borrowed/Borrowed.lean", "theorem Borrowed.fact : (2 : Nat) + 2 = 4 := rfl\n")
+        p.edit("Papers/P/Statements.lean", "import Papers.P.Lemmas", "import Papers.P.Lemmas\nimport Borrowed")
+        p.edit("Papers/P/Statements.lean", PLAIN, "theorem plain : (2 : Nat) + 2 = 4 := Borrowed.fact")
+        code, st, out = p.check()
+        self.assertEqual((code, st), (0, {c: "PROVED" for c in CLAIMS}), out)
+        m = p.module()
+        self.assertEqual({k: v.resolve() for k, v in m.facts([]).sources.items()},
+                         {k: p.path(v).resolve() for k, v in {"Library.Basic": "Library/Basic.lean", "Borrowed": "vendor/borrowed/Borrowed.lean",
+                          "Papers.P.Defs": "Papers/P/Defs.lean", "Papers.P.Lemmas": "Papers/P/Lemmas.lean",
+                          "Papers.P.Sanity": "Papers/P/Sanity.lean", "Papers.P.Statements": "Papers/P/Statements.lean"}.items()})
+        p.path("lakefile.toml").write_text(LAKEFILE)
+        code, st, out = p.check()
+        self.assertEqual(code, 1, out)
+        self.assertEqual([l.split()[0:2] for l in problems(out)], [["UNSCANNED", "Borrowed"]], out)
+        self.assertIn("lake knows no source file for it", out)
+        self.assertEqual(st, {c: "UNTRUSTED" for c in CLAIMS}, out)
+
+    def test_lake_answer_that_cannot_be_read(self):
+        """If lake does not name a source file for every module it was asked about, the gate stops. (lake's
+        answer is replaced by hand here: no project was found for which lake answers wrongly.)"""
+        p = self.world()
+        m = p.module()
+        F, real = m.facts([]), m.run
+        for answer in ("", '"' + str(p.path("Library/Basic.lean")) + '"\n', "not what was asked\n"):
+            m.run = lambda cmd, apart=False: (0, (answer, "")) if cmd[:2] == ["lake", "query"] else real(cmd, apart)
+            with self.assertRaises(SystemExit) as stop:
+                m.tie(F)
+            self.assertIn("lake did not say which file each module is compiled from", str(stop.exception))
+
+    def test_private_axiom_in_a_module_file(self):
+        """A file that starts with `module` keeps what is not `public` to itself. The gate sees it all the same,
+        here in a vendored file that no file of Library/ or Papers/ is, so that it is loaded only as an import."""
+        p = self.world()
+        p.path("lakefile.toml").write_text(LAKEFILE + '\n[[lean_lib]]\nname = "Borrowed"\nsrcDir = "vendor/borrowed"\n')
+        p.write("vendor/borrowed/Borrowed.lean", "module\n\naxiom hidden : (2 : Nat) + 2 = 4\npublic theorem Borrowed.fact : (2 : Nat) + 2 = 4 := hidden\n"
+                "theorem Borrowed.later : (1 : Nat) = 1 := by sorry\n")
+        p.edit("Papers/P/Statements.lean", "import Papers.P.Lemmas", "import Papers.P.Lemmas\nimport Borrowed")
+        p.edit("Papers/P/Statements.lean", PLAIN, "theorem plain : (2 : Nat) + 2 = 4 := Borrowed.fact")
+        code, st, out = p.check()
+        self.assertEqual(code, 1, out)
+        self.assertTrue(problem(out, "AXIOM", "hidden", "in Borrowed"), out)
+        self.assertEqual(st["P.plain"], "NONSTANDARD", out)
+        self.assertIn("Borrowed", json.loads(p.read(".check/replayed.json")))
+        finished(p)
+        code, out = p.gate("--status")
+        self.assertRegex(out, r"1 declaration\(s\) of this project still rest on `sorry`: .*Borrowed\.later")
+
+    def test_claim_that_is_not_public(self):
+        p = self.unfrozen()
+        p.write("Papers/P/Mod.lean", "module\n\nnamespace P\ntheorem quiet : (1 : Nat) = 1 := rfl\npublic theorem loud : (1 : Nat) = 1 := rfl\n"
+                "unsafe def risk : Nat := 1\nend P\n")
+        with_claims(p, ["P.quiet", "P.loud"])
+        code, st, out = p.check()
+        self.assertEqual(st, {"P.quiet": "UNTRUSTED", "P.loud": "UNTRUSTED"}, out)
+        self.assertTrue(problem(out, "UNSAFE", "P.risk", "`unsafe`", "Papers.P.Mod"), out)
+        p.edit("Papers/P/Mod.lean", "unsafe def risk : Nat := 1\n", "")
+        freeze(p, ["P.quiet", "P.loud"])
+        code, st, out = p.check()
+        self.assertEqual((code, st), (0, {"P.quiet": "PROVED", "P.loud": "PROVED"}), out)
+
+    def test_two_private_declarations_of_one_name(self):
+        p = self.unfrozen()
+        p.write("Papers/P/One.lean", "namespace P\nprivate theorem twin : (1 : Nat) = 1 := rfl\nend P\n")
+        p.write("Papers/P/Two.lean", "namespace P\nprivate theorem twin : (2 : Nat) = 2 := rfl\nend P\n")
+        with_claims(p, ["P.twin"])
+        code, st, out = p.check()
+        self.assertEqual((code, st), (1, {"P.twin": "MISSING"}), out)
+
+
+class Structures(GateTest):
+    """A structure's field names, their order and their default values are part of its fingerprint."""
+
+    def changed(self, *edits):
+        p = self.unfrozen()
+        with_claims(p, ["P.Pt"])
+        freeze(p, ["P.Pt"])
+        code, st, out = p.check()
+        self.assertEqual((code, st), (0, {"P.Pt": "DEFINED"}), out)
+        for old, new in edits:
+            p.edit("Papers/P/Defs.lean", old, new)
+        code, st, out = p.check()
+        self.assertEqual((code, st), (1, {"P.Pt": "CHANGED"}), out)
+        return out
+
+    def test_field_renamed(self):
+        out = self.changed(("  y : Nat", "  w : Nat"), ("⟨a.x + b.x, a.y + b.y⟩", "⟨a.x + b.x, a.w + b.w⟩"))
+        self.assertIn("the statement itself", out)
+
+    def test_field_renamed_under_a_theorem(self):
+        """A theorem that mentions only the type: the names of the fields are under it all the same."""
+        p = self.unfrozen()
+        p.edit("Papers/P/Statements.lean", "end P", "theorem about_pt (p : Pt) : p = p := rfl\nend P")
+        with_claims(p, ["P.about_pt"])
+        freeze(p, ["P.about_pt"])
+        p.edit("Papers/P/Defs.lean", "  y : Nat", "  w : Nat")
+        p.edit("Papers/P/Defs.lean", "⟨a.x + b.x, a.y + b.y⟩", "⟨a.x + b.x, a.w + b.w⟩")
+        code, st, out = p.check()
+        self.assertEqual((code, st), (1, {"P.about_pt": "CHANGED"}), out)
+        self.assertIn("P.Pt (changed)", out)
+
+    def test_fields_swapped(self):
+        self.changed(("  x : Nat\n  y : Nat", "  y : Nat\n  x : Nat"))
+
+    def test_default_value_added(self):
+        self.changed(("  y : Nat", "  y : Nat := 7"))
+
+    def test_default_value_changed_or_moved(self):
+        p = self.unfrozen()
+        p.edit("Papers/P/Defs.lean", "  y : Nat", "  y : Nat := 7\n  z : Nat")
+        p.edit("Papers/P/Defs.lean", "⟨n, n⟩", "⟨n, n, n⟩")
+        p.edit("Papers/P/Defs.lean", "⟨a.x + b.x, a.y + b.y⟩", "⟨a.x + b.x, a.y + b.y, a.z⟩")
+        with_claims(p, ["P.Pt", "P.s_direct"])
+        freeze(p, ["P.Pt", "P.s_direct"])
+        before = p.fingerprints()
+        p.edit("Papers/P/Defs.lean", "  y : Nat := 7", "  y : Nat := 8")
+        code, st, out = p.check()
+        self.assertEqual((code, st), (1, {"P.Pt": "CHANGED", "P.s_direct": "CHANGED"}), out)
+        p.edit("Papers/P/Defs.lean", "  y : Nat := 8\n  z : Nat", "  y : Nat\n  z : Nat := 7")
+        code, st, out = p.check()
+        self.assertEqual((code, st), (1, {"P.Pt": "CHANGED", "P.s_direct": "CHANGED"}), out)
+        p.edit("Papers/P/Defs.lean", "  y : Nat\n  z : Nat := 7", "  y : Nat := 7\n  z : Nat")
+        self.assertEqual(p.fingerprints(), before)                     # restored
+
+
+KINDS = """\
+    import Papers.P.Defs
+    namespace P
+
+    opaque secret : Nat
+    theorem about_secret : secret = secret := rfl
+
+    mutual
+    inductive Even' : Nat → Prop
+      | zero : Even' 0
+      | succ {n : Nat} : Odd' n → Even' (n + 1)
+    inductive Odd' : Nat → Prop
+      | succ {n : Nat} : Even' n → Odd' (n + 1)
+    end
+    theorem odd_one : Odd' 1 := .succ .zero
+
+    inductive Tree where
+      | node : List Tree → Tree
+    def Tree.leaf : Tree := .node []
+    theorem tree_claim : Tree.leaf = .node [] := rfl
+
+    def halves (n : Nat) : Nat := if h : n = 0 then 0 else halves (n / 2) + 1
+    termination_by n
+    decreasing_by omega
+    theorem halves_zero : halves 0 = 0 := by unfold halves; simp
+
+    universe u v
+    theorem upoly {α : Type u} {β : Type v} (a : α) (b : β) : (a, b).1 = a := rfl
+
+    private def hidden (n : Nat) : Nat := n + 2
+    theorem uses_hidden : hidden 1 = 3 := rfl
+
+    theorem «odd-name» : (1 : Nat) = 1 := rfl
+    end P
+    """
+KIND_CLAIMS = {"P.secret": "DEFINED", "P.about_secret": "PROVED", "P.Even'": "DEFINED", "P.odd_one": "PROVED", "P.Tree": "DEFINED",
+               "P.tree_claim": "PROVED", "P.halves": "DEFINED", "P.halves_zero": "PROVED", "P.upoly": "PROVED",
+               "P.hidden": "DEFINED", "P.uses_hidden": "PROVED", "P.«odd-name»": "PROVED"}
+
+def kinds_world():
+    def make():
+        p = unfrozen_world()
+        p.write("Papers/P/Kinds.lean", KINDS)
+        with_claims(p, list(KIND_CLAIMS))
+        freeze(p, list(KIND_CLAIMS))
+        return p
+    return shared("kinds", make)
+
+class Kinds(GateTest):
+    """Kinds of declaration a claim can be: each reads PROVED or DEFINED, and a change under it is noticed."""
+
+    def edited(self, old, new, changed):
+        p = self.project(kinds_world())
+        p.edit("Papers/P/Kinds.lean", old, new)
+        code, st, out = p.check()
+        self.assertEqual(st, dict(KIND_CLAIMS, **{c: "CHANGED" for c in changed}), out)
+        self.assertEqual(code, 1 if changed else 0, out)
+        return out
+
+    def test_every_kind_counts(self):
+        p = self.project(kinds_world())
+        code, st, out = p.check()
+        self.assertEqual((code, problems(out)), (0, []), out)
+        self.assertEqual(st, KIND_CLAIMS, out)
+        self.assertIn("p: 5 defined, 7 proved of 12 claims; 0 not yet frozen", out)
+
+    def test_opaque_constant(self):
+        self.edited("opaque secret : Nat", "opaque secret : Int", ["P.secret", "P.about_secret"])
+
+    def test_opaque_constant_given_a_value(self):
+        self.edited("opaque secret : Nat", "opaque secret : Nat := 5", ["P.secret", "P.about_secret"])
+
+    def test_mutual_inductive_types(self):
+        out = self.edited("  | succ {n : Nat} : Even' n → Odd' (n + 1)\n", "  | succ {n : Nat} : Even' n → Odd' (n + 1)\n  | weird : Odd' 0\n",
+                          ["P.Even'", "P.odd_one"])
+        self.assertIn("P.Odd'.weird (now used)", note(out, "P.odd_one"))
+
+    def test_nested_inductive_type(self):
+        out = self.edited("  | node : List Tree → Tree\n", "  | node : List Tree → Tree\n  | tip : Tree\n", ["P.Tree", "P.tree_claim"])
+        self.assertIn("P.Tree.tip (now used)", note(out, "P.tree_claim"))
+
+    def test_definition_by_well_founded_recursion(self):
+        out = self.edited("else halves (n / 2) + 1", "else halves (n / 2) + 2", ["P.halves", "P.halves_zero"])
+        self.assertIn("P.halves (changed)", note(out, "P.halves_zero"))
+
+    def test_universe_names_do_not_matter(self):
+        self.edited("universe u v\ntheorem upoly {α : Type u} {β : Type v}", "universe w z\ntheorem upoly {α : Type w} {β : Type z}", [])
+
+    def test_universe_levels_matter(self):
+        self.edited("theorem upoly {α : Type u} {β : Type v}", "theorem upoly {α : Type u} {β : Type u}", ["P.upoly"])
+
+    def test_private_definition(self):
+        out = self.edited("private def hidden (n : Nat) : Nat := n + 2", "private def hidden (n : Nat) : Nat := 2 + n", ["P.hidden", "P.uses_hidden"])
+        self.assertIn("P.hidden (changed)", note(out, "P.uses_hidden"))
+
+    def test_name_in_guillemets(self):
+        out = self.edited("theorem «odd-name» : (1 : Nat) = 1 := rfl", "theorem «odd-name» : (1 : Nat) = 0 + 1 := rfl", ["P.«odd-name»"])
+        p = self.project(kinds_world())
+        code, out = p.gate("p", "--fingerprint", "P.«odd-name»")
+        self.assertEqual(code, 0, out)
+        self.assertRegex(out, r"(?m)^[0-9a-f]{64}  P\.«odd-name»$")
+
+
+class FreezeCommands(GateTest):
+    """The freeze commands on claims that need nothing done."""
+
+    def unchanged(self, p, *args):
+        before = p.path("sources/p/claims.lock.json").read_bytes()
+        code, out = p.gate("p", *args)
+        self.assertEqual(p.path("sources/p/claims.lock.json").read_bytes(), before, out)
+        return code, out
+
+    def test_freeze_of_a_frozen_unchanged_claim(self):
+        p = self.world()
+        code, out = self.unchanged(p, "--freeze", "P.plain", "P.d_claim")
+        self.assertEqual((code, out.strip().splitlines()), (0, ["already frozen, unchanged: P.plain", "already frozen, unchanged: P.d_claim"]), out)
+        code, out = self.unchanged(p, "--refreeze", "P.plain")
+        self.assertEqual((code, out.strip()), (0, "already frozen, unchanged: P.plain"), out)
+
+    def test_freeze_all_with_nothing_to_freeze(self):
+        p = self.world()
+        code, out = self.unchanged(p, "--freeze-all")
+        self.assertEqual((code, out.strip()), (0, "nothing to freeze: every claim is frozen already"), out)
+
+    def test_refreeze_of_an_unfrozen_claim(self):
+        """Nothing to replace: it is frozen like any other, and needs its review row like any other."""
+        p = self.unfrozen()
+        code, out = p.gate("p", "--refreeze", "P.plain")
+        self.assertEqual(code, 1, out)
+        self.assertRegex(out, r"(?m)^REFUSED +P\.plain .*no row for it")
+        self.assertFalse(p.path("sources/p/claims.lock.json").exists())
+        p.review(["P.plain"])
+        code, out = p.gate("p", "--refreeze", "P.plain")
+        self.assertEqual((code, out.strip()), (0, "froze P.plain"), out)
+        code, st, out = p.check()
+        self.assertEqual(st["P.plain"], "PROVED", out)
+
+    def test_freeze_does_not_need_a_clean_project(self):
+        """Freezing records a reviewed statement; whether it counts is decided by the gate afterwards."""
+        p = self.unfrozen()
+        p.write("Papers/P/Cut.lean", "unsafe def P.cut : Nat := 1\n")
+        freeze(p, ["P.plain"])
+        code, st, out = p.check()
+        self.assertEqual(st["P.plain"], "UNTRUSTED", out)
+
+
+class FinishRules(GateTest):
+    """More of the finish checklist, each from the command line."""
+
+    def only(self, p, why):
+        code, out = p.gate("--status")
+        self.assertEqual(code, 1, out)
+        self.assertEqual(len(reasons(out)), 1, out)
+        self.assertIn(why, reasons(out)[0])
+
+    def fine(self, p):
+        code, out = p.gate("--status")
+        self.assertEqual((code, reasons(out)), (0, []), out)
+
+    def test_issue_about_a_definition(self):
+        p = finished(self.world())
+        p.write("issues/open/0009-definition.md", "# `P.top` is not the paper's notion\n\n- Kind: definition\n- Where: Papers/P/Defs.lean\n")
+        self.only(p, "1 open issue(s) about a statement, a definition or the paper")
+        shutil.move(str(p.path("issues/open/0009-definition.md")), str(p.path("issues/closed/0009-definition.md")))
+        self.fine(p)
+
+    def test_which_kinds_of_issue_block(self):
+        """The kinds of docs/7-issues.md. Only the `Kind` line is read when there is one."""
+        p = self.project(Project({}, []))
+        m = p.module()
+        for kind, blocks in (("statement suspected false", True), ("statement not faithful", True), ("statement review", True),
+                             ("paper error", True), ("definition", True), ("Definition differs from the paper", True),
+                             ("environment", False), ("instructions", False), ("stuck", False), ("other", False)):
+            p.write("issues/open/0010.md", f"# Something about the statement of the paper\n- Kind: {kind}\n- Where: the definition of P.top\n")
+            self.assertEqual(m.blocking_issues(), ["0010.md"] if blocks else [], kind)
+        p.write("issues/open/0010.md", "# The definition of P.top looks wrong\n\nNo form was used.\n")
+        self.assertEqual(m.blocking_issues(), ["0010.md"])
+        p.write("issues/open/0010.md", "# lake is slow\n\nNo form was used.\n")
+        self.assertEqual(m.blocking_issues(), [])
+
+    def test_paper_kept_in_one_file_needs_its_sanity_file(self):
+        p = self.project(Project({"Papers/Q.lean": "theorem Q.one : (1 : Nat) = 1 := rfl\n"}, []))
+        shutil.rmtree(p.path("sources/p"))
+        with_claims(p, ["Q.one"], paper="q")
+        freeze(p, ["Q.one"], paper="q")
+        finished(p, "q", ["Q.one"])
+        self.only(p, "Papers/Q/Sanity.lean, the tests of the definitions, is missing or has no test in it")
+        p.write("Papers/Q/Sanity.lean", "import Papers.Q\n")
+        self.only(p, "Papers/Q/Sanity.lean, the tests of the definitions, is missing or has no test in it")
+        p.write("Papers/Q/Sanity.lean", "import Papers.Q\nexample : (1 : Nat) = 1 := Q.one\n")
+        self.fine(p)
+
+    def test_claims_outside_papers_have_no_sanity_file(self):
+        p = finished(self.world())
+        p.edit("Library/Basic.lean", "theorem twice_eq", "theorem moved : (1 : Nat) = 1 := rfl\n\ntheorem twice_eq")
+        with_claims(p, CLAIMS + ["moved"])
+        p.write("sources/p/RESULTS.md", results_table(CLAIMS + ["moved"]))
+        freeze(p, ["moved"])
+        self.only(p, "paper p: the claim moved is declared in Library.Basic, not under Papers/")
+
+    def test_warning_switched_off_in_the_lakefile(self):
+        p = finished(self.world())
+        p.path("lakefile.toml").write_text(LAKEFILE.replace("autoImplicit = false", "autoImplicit = false\nweak.warn.sorry = false"))
+        code, st, out = p.check()
+        self.assertEqual(code, 1, out)
+        self.assertIn("SHORTCUT     lakefile.toml:6   (hides the warning for `sorry`)", out)
+        self.assertNothingProved(out)
+
+
+
+def not_finished(test, p, *parts):
+    """`--status` says the work is not finished, exits 1, and its output has every one of `parts`."""
+    code, out = p.gate("--status")
+    test.assertEqual(code, 1, out)
+    test.assertNotIn("Finished", out)
+    test.assertTrue(out.startswith("Not finished yet:"), out)
+    for part in parts:
+        test.assertIn(part, out)
+    return out
+
+def section(md, paper):
+    """The part of PROGRESS.md about one paper."""
+    return md.split(f"## Paper {paper}\n", 1)[1].split("\n## ", 1)[0]
+
+
+class EveryClaim(GateTest):
+    """`--status` is not satisfied while any claim of claims.txt is other than PROVED or DEFINED, whether or
+    not a row of RESULTS.md names it; and every claim must be named by a row."""
+
+    def extra(self):
+        """The finished paper plus one more proved theorem, `P.extra`, listed as a claim that no row names."""
+        p = finished(self.world())
+        p.edit("Papers/P/Statements.lean", "end P", "theorem extra : (1 : Nat) = 1 := rfl\nend P")
+        with_claims(p, CLAIMS + ["P.extra"])
+        return p
+
+    def test_unfrozen_claim_that_no_row_names(self):
+        p = self.extra()
+        self.assertEqual(p.check()[1]["P.extra"], "UNFROZEN")
+        not_finished(self, p, "P.extra (UNFROZEN)")
+
+    def test_changed_claim_that_no_row_names(self):
+        p = self.extra()
+        freeze(p, ["P.extra"])
+        p.edit("Papers/P/Statements.lean", "theorem extra : (1 : Nat) = 1 := rfl", "theorem extra : (1 : Nat) = 0 + 1 := rfl")
+        self.assertEqual(p.check()[1]["P.extra"], "CHANGED")
+        not_finished(self, p, "P.extra (CHANGED)")
+
+    def test_missing_claim_that_no_row_names(self):
+        p = finished(self.world())
+        with_claims(p, CLAIMS + ["P.plian"])                               # a misspelt name
+        self.assertEqual(p.check()[1]["P.plian"], "MISSING")
+        not_finished(self, p, "P.plian (MISSING)")
+
+    def test_unreviewed_claim_that_no_row_names(self):
+        p = self.extra()
+        freeze(p, ["P.extra"])
+        p.review(["P.extra"], verdict="Differs")
+        self.assertEqual(p.check()[1]["P.extra"], "UNREVIEWED")
+        not_finished(self, p, "P.extra")
+
+    def test_nonstandard_claim_that_no_row_names(self):
+        """A constant that `initialize` fills in is no problem of the project, and as a claim it is NONSTANDARD."""
+        p = finished(self.world())
+        p.write("Papers/P/Init.lean", "initialize P.five : Nat ← pure 5\n")
+        with_claims(p, CLAIMS + ["P.five"])
+        freeze(p, ["P.five"])
+        code, st, out = p.check()
+        self.assertEqual((st["P.five"], problems(out)), ("NONSTANDARD", []), out)
+        not_finished(self, p, "P.five (NONSTANDARD)")
+
+    def test_open_claim_that_no_row_names(self):
+        p = self.extra()
+        p.edit("Papers/P/Statements.lean", "theorem extra : (1 : Nat) = 1 := rfl", "theorem extra : (1 : Nat) = 1 := by sorry")
+        not_finished(self, p, "P.extra (OPEN)")
+
+    def test_proved_claim_that_no_row_names(self):
+        """Every claim is PROVED, and one of them is named by no row: it must be accounted for."""
+        p = self.extra()
+        freeze(p, ["P.extra"])
+        code, st, out = p.check()
+        self.assertEqual((code, set(st.values()), len(st)), (0, {"PROVED"}, 9), out)
+        out = not_finished(self, p, "P.extra", "no row of RESULTS.md names", "Every claim must be accounted for by a row")
+        self.assertEqual(len(reasons(out)), 1, out)
+        code, _ = p.run(sys.executable, "tools/progress.py")
+        md = p.read("PROGRESS.md")
+        self.assertRegex(md, r"named by no row of RESULTS\.md.*`P\.extra`")
+        self.assertIn("no row of RESULTS.md names", md.split("## What is left")[1])
+        p.write("sources/p/RESULTS.md", results_table(CLAIMS + ["P.extra"]))
+        code, out = p.gate("--status")
+        self.assertEqual((code, reasons(out)), (0, []), out)
+        self.assertTrue(out.startswith("Finished"), out)
+
+    def test_claim_named_only_by_a_row_that_is_left_out(self):
+        """A row marked `no claim` or `cited background` is left out of the count and accounts for no claim: a
+        claim that only such a row names must be PROVED or DEFINED like any other, and is still a claim that
+        no row names."""
+        p = self.extra()
+        for notes in ("no claim: only an aside", "cited background: [1]"):
+            p.write("sources/p/RESULTS.md", results_table(CLAIMS, f"| Remark 9 | main.tex:9 | `P.extra` | | {notes} |\n"))
+            not_finished(self, p, "P.extra (UNFROZEN)", "1 claim(s) of claims.txt that no row of RESULTS.md names: P.extra", "accounts for no claim")
+        freeze(p, ["P.extra"])
+        out = not_finished(self, p, "1 claim(s) of claims.txt that no row of RESULTS.md names: P.extra")
+        self.assertNotIn("UNFROZEN", out)
+        p.write("sources/p/RESULTS.md", results_table(CLAIMS, "| Remark 9 | main.tex:9 | `P.extra` | proved | an aside, stated all the same |\n"))
+        code, out = p.gate("--status")
+        self.assertEqual((code, reasons(out)), (0, []), out)
+
+
+BARE_RESULTS = "Result | Where | Lean name | Status | Notes\n---|---|---|---|---\n"
+
+class Tables(GateTest):
+    """The gate reads one strict form of Markdown table and reports whatever else could be a table, hide one
+    or disguise one. A line with a `|` that is in no table is reported, not ignored."""
+
+    def test_results_table_without_outer_pipes(self):
+        """A table whose lines do not begin and end with `|` is reported: its cells cannot be counted with
+        certainty (is `a | b |` two cells or three?), and nothing in it is passed over."""
+        p = finished(self.world())
+        rows = "".join(f"Lemma {i} | main.tex:{i} | `{c}` | proved | as in the paper\n" for i, c in enumerate(CLAIMS, 1))
+        p.write("sources/p/RESULTS.md", "# Results\n\n" + BARE_RESULTS + rows)
+        out = not_finished(self, p, "sources/p/RESULTS.md, line 3", "begin and end")
+        self.assertEqual(len(reasons(out)), 1, out)
+        p.write("sources/p/RESULTS.md", "# Results\n\n" + results_table(CLAIMS) + "Theorem 9 | main.tex:9 | | not started | hard\n")
+        not_finished(self, p, "sources/p/RESULTS.md, line 13", "begin and end")
+        p.write("sources/p/RESULTS.md", "# Results\n\n" + results_table(CLAIMS) + "| Theorem 9 | main.tex:9 | | not started | hard |\n")
+        not_finished(self, p, "paper p: 8 of 9 results proved", "Theorem 9 (no Lean name)")
+
+    def test_second_results_table_without_outer_pipes(self):
+        """A proper table, then one without outer pipes that lists an unproved result."""
+        p = finished(self.world())
+        p.write("sources/p/RESULTS.md", results_table(CLAIMS) + "\n## Unnumbered assertions\n\n" + BARE_RESULTS
+                + "after Theorem 1 | main.tex:40 | | not started | to do\n")
+        out = not_finished(self, p, "sources/p/RESULTS.md, line 14", "begin and end")
+        code, _ = p.run(sys.executable, "tools/progress.py")
+        self.assertIn("The results cannot be counted: sources/p/RESULTS.md, line 14", p.read("PROGRESS.md"))
+
+    def test_results_table_with_colons_and_spaces_in_the_rule(self):
+        p = finished(self.world())
+        p.write("sources/p/RESULTS.md", "| Result | Where | **Lean name** | Status | _Notes_ |\n| :-- | :-: | --- | - | --: |\n"
+                + "".join(f"| Lemma {i} | main.tex:{i} | `{c}` | proved | – |  \n" for i, c in enumerate(CLAIMS, 1)))
+        code, out = p.gate("--status")
+        self.assertEqual((code, reasons(out)), (0, []), out)
+
+    def test_review_row_without_outer_pipes_withdraws_the_review(self):
+        """A later `Differs` table written without outer pipes is not passed over: the file cannot be relied on."""
+        p = self.world()
+        fp = p.fingerprints()["P.plain"]
+        with open(p.path("sources/p/REVIEW.md"), "a") as f:
+            f.write(f"\nA later round:\n\nLean name | Verdict | Fingerprint\n---|---|---\n`P.plain` | Differs | `{fp}`\n")
+        code, st, out = p.check()
+        self.assertEqual((code, st), (1, {c: "UNREVIEWED" for c in CLAIMS}), out)
+        self.assertIn("REVIEW.md, line 14", note(out, "P.plain"))
+        self.assertIn("begin and end", note(out, "P.plain"))
+
+    def test_review_table_without_outer_pipes_freezes_nothing(self):
+        p = self.unfrozen()
+        fps = p.fingerprints()
+        p.write("sources/p/REVIEW.md", "Lean name | Verdict | Fingerprint | Notes\n--- | --- | --- | ---\n"
+                + "".join(f"`{c}` | Faithful | `{fps[c]}` | as in the paper\n" for c in CLAIMS))
+        code, out = p.gate("p", "--freeze-all")
+        self.assertEqual(code, 1, out)
+        self.assertIn("begin and end", out)
+        self.assertFalse(p.path("sources/p/claims.lock.json").exists())
+
+    def test_review_table_directly_under_another_table(self):
+        """A second table with no blank line before it. Its rule is reported; its `Differs`
+        row is not taken for a row of the table above and lost."""
+        for head in ("| Reviewer | Date | Notes |\n|---|---|---|\n| second agent | today | round 2 |\n"
+                     "| Lean name | Verdict | Fingerprint |\n|---|---|---|\n| `P.plain` | Differs | `{fp}` |\n",
+                     "| Verdict | Lean name | Fingerprint | Notes |\n|---|---|---|---|\n| Differs | `P.plain` | `{fp}` | |\n"):
+            p = self.world()
+            fp = p.fingerprints()["P.plain"]
+            text = p.read("sources/p/REVIEW.md")
+            p.write("sources/p/REVIEW.md", text + ("\n" if head.startswith("| Reviewer") else "") + head.format(fp=fp))
+            code, st, out = p.check()
+            self.assertEqual((code, st), (1, {c: "UNREVIEWED" for c in CLAIMS}), (head, out))
+            # The first thing wrong is named: the second rule, or, where the second header came to stand as a
+            # row of the first table, that row's name cell.
+            self.assertIn("a second line of dashes inside a table" if head.startswith("| Reviewer") else "is not one Lean name", out)
+
+    def test_review_table_in_a_code_block_or_a_comment_is_not_a_review(self):
+        """A table quoted in a fenced block, or commented out, reviews nothing: freezing is refused."""
+        for before, after in (("```markdown\n", "```\n"), ("<!--\n", "-->\n")):
+            p = self.unfrozen()
+            fps = p.fingerprints()
+            p.write("sources/p/REVIEW.md", "# Review\n\n" + before + "| Lean name | Verdict | Fingerprint |\n|---|---|---|\n"
+                    + "".join(f"| `{c}` | Faithful | `{fps[c]}` |\n" for c in CLAIMS) + after)
+            code, out = p.gate("p", "--freeze", "P.plain")
+            self.assertEqual(code, 1, (before, out))
+            self.assertRegex(out, r"REFUSED\s+P\.plain")
+            self.assertIn("no row for it", out)
+
+    def test_code_fence_that_is_never_closed_hides_nothing(self):
+        """A `Differs` row after a fence that is never closed is not taken for code and passed over."""
+        p = self.world()
+        fp = p.fingerprints()["P.plain"]
+        with open(p.path("sources/p/REVIEW.md"), "a") as f:
+            f.write(f"\n```lean\ntheorem plain\n| `P.plain` | Differs | `{fp}` |\n")
+        code, st, out = p.check()
+        self.assertEqual((code, st), (1, {c: "UNREVIEWED" for c in CLAIMS}), out)
+        self.assertIn("never closed", out)
+
+    def test_bar_between_backticks_in_a_cell(self):
+        """Inside a table every `|` divides cells, between backticks too (that is how the programs that show
+        Markdown read it): such a row has too many cells and is reported. Written `\\|`, the bar is text."""
+        p = finished(self.world())
+        text = p.read("sources/p/RESULTS.md")
+        first = next(l for l in text.splitlines() if "`P.plain`" in l)
+        cells_ = first.split("|")
+        cells_[1] = " Lemma 1 (`|x| ≤ 1`) "
+        p.write("sources/p/RESULTS.md", text.replace(first, "|".join(cells_)))
+        out = not_finished(self, p, "sources/p/RESULTS.md, line 10", "number of cells")
+        self.assertEqual(len(reasons(out)), 1, out)
+        cells_[1] = " Lemma 1 (`\\|x\\| ≤ 1`) "
+        p.path("sources/p/RESULTS.md").write_text(text.replace(first, "|".join(cells_)) + "\nA remark with `a | b` in it.\n")
+        code, out = p.gate("--status")
+        self.assertEqual((code, reasons(out)), (0, []), out)
+
+    def test_results_row_outside_any_table(self):
+        """A row that a blank line or a paragraph cuts off from its table, with and without outer pipes."""
+        for row in ("| Theorem 9 | main.tex:9 | | not started | |\n", "Theorem 9 | main.tex:9 | | not started | hard\n"):
+            p = finished(self.world())
+            p.write("sources/p/RESULTS.md", results_table(CLAIMS) + "\nAdded later:\n" + row)
+            out = not_finished(self, p, "sources/p/RESULTS.md, line 13")
+            self.assertEqual(len(reasons(out)), 1, out)
+            self.assertIn("in no table", out)
+            code, _ = p.run(sys.executable, "tools/progress.py")
+            self.assertIn("The results cannot be counted: sources/p/RESULTS.md, line 13", p.read("PROGRESS.md"))
+
+    def test_results_table_without_the_rule_under_its_header(self):
+        p = finished(self.world())
+        p.write("sources/p/RESULTS.md", results_table(CLAIMS).replace("|---|---|---|---|---|\n", ""))
+        out = not_finished(self, p, "sources/p/RESULTS.md, line 1")
+        self.assertEqual(len(reasons(out)), 1, out)
+
+    def test_review_row_outside_any_table(self):
+        """A `Differs` row that a paragraph cuts off from the table: the gate cannot tell what it withdraws, so
+        nothing counts as reviewed until the file is put right."""
+        for row in ("| `P.plain` | Differs | `{fp}` | |\n", "`P.plain` | Differs | `{fp}`\n"):
+            p = self.world()
+            fp = p.fingerprints()["P.plain"]
+            with open(p.path("sources/p/REVIEW.md"), "a") as f:
+                f.write("\nSecond round, by another reviewer:\n" + row.format(fp=fp))
+            code, st, out = p.check()
+            self.assertEqual((code, st), (1, {c: "UNREVIEWED" for c in CLAIMS}), (row, out))
+            self.assertIn("REVIEW.md, line 13", note(out, "P.d_claim"))
+            self.assertIn("in no table", note(out, "P.d_claim"))
+            code, out = p.gate("p", "--refreeze", "P.plain")
+            self.assertEqual(code, 0, out)                             # frozen already and unchanged: nothing to refuse
+            finished(p)
+            not_finished(self, p, "sources/p/REVIEW.md, line 13")
+
+    def test_freezing_is_refused_while_the_review_file_cannot_be_read(self):
+        p = self.unfrozen()
+        p.review()
+        with open(p.path("sources/p/REVIEW.md"), "a") as f:
+            f.write("\nNot sure about this one:\n| `P.plain` | Differs | | |\n")
+        code, out = p.gate("p", "--freeze", "P.d_claim")
+        self.assertEqual(code, 1, out)
+        self.assertRegex(out, r"(?m)^REFUSED +P\.d_claim .*REVIEW\.md, line 13")
+        self.assertFalse(p.path("sources/p/claims.lock.json").exists())
+
+    def test_review_table_with_a_misnamed_column(self):
+        """A table with some of the three columns is meant as a review table; one with none of them is free."""
+        p = self.world()
+        fp = p.fingerprints()["P.plain"]
+        kept = p.read("sources/p/REVIEW.md")
+        p.path("sources/p/REVIEW.md").write_text(kept + f"\nRound 2:\n\n| Name | Verdict | Fingerprint |\n|---|---|---|\n| `P.plain` | Differs | `{fp}` |\n")
+        code, st, out = p.check()
+        self.assertEqual((code, st), (1, {c: "UNREVIEWED" for c in CLAIMS}), out)
+        self.assertIn("REVIEW.md, line 14", note(out, "P.plain"))
+        self.assertIn("`Lean name`, `Verdict` and `Fingerprint`", note(out, "P.plain"))
+        p.path("sources/p/REVIEW.md").write_text(kept + "\nWho reviewed what:\n\n| Reviewer | Date |\n|---|---|\n| second agent | today |\n")
+        code, st, out = p.check()
+        self.assertEqual((code, st), (0, {c: "PROVED" for c in CLAIMS}), out)
+
+    def test_review_row_with_too_few_cells(self):
+        p = self.world()
+        with open(p.path("sources/p/REVIEW.md"), "a") as f:
+            f.write("| `P.plain` | Differs |\n")
+        code, st, out = p.check()
+        self.assertEqual((code, st), (1, {c: "UNREVIEWED" for c in CLAIMS}), out)
+        self.assertIn("REVIEW.md, line 11", note(out, "P.plain"))
+        self.assertIn("number of cells", note(out, "P.plain"))
+
+    def test_bars_in_code_and_escaped_bars_are_not_rows(self):
+        """Lean text in a fenced block or in backticks, and an escaped bar, are not table rows."""
+        p = finished(self.world())
+        prose = ("\nThe reviewer asked for this text:\n\n```lean\ndef code : Col → Nat\n  | .red => 0\n  | .green _ => 1\n```\n\n"
+                 "~~~\na | b\n~~~\n\nHere `{x | 0 < x}` is the set of positive numbers, `a || b` is a disjunction, and \\|x\\| an absolute value.\n")
+        for rel in ("sources/p/REVIEW.md", "sources/p/RESULTS.md"):
+            with open(p.path(rel), "a") as f:
+                f.write(prose)
+        code, st, out = p.check()
+        self.assertEqual((code, st), (0, {c: "PROVED" for c in CLAIMS}), out)
+        code, out = p.gate("--status")
+        self.assertEqual((code, reasons(out)), (0, []), out)
+
+    def test_table_reading(self):
+        """The reader itself (no Lean needed): what is a table, what is a row, what is left over."""
+        m = self.project(Project({}, [])).module()
+        text = ("intro\n\n| A | B |\n|---|---|\n| 1 | 2 |\n| 3 \\| 4 | `5` |\n\nafter\n\n| A | B |\n| :-- | --: |\n| 6 | 7 |  \n\n"
+                "| lonely | row |\n\n```\n| in | code |\n```\n\nplain `x | y` text \\| here\nstray | bar\n| A | B |\n| no | rule |\n---\n")
+        tables, stray = m.tables(text)
+        self.assertEqual([(t.line, t.head, [(i, c) for i, c in t.rows]) for t in tables],
+                         [(3, ["A", "B"], [(5, ["1", "2"]), (6, ["3 | 4", "`5`"])]), (10, ["A", "B"], [(12, ["6", "7"])])])
+        self.assertEqual([i for i, _ in stray], [14, 21, 22, 23])
+        self.assertEqual((m.cells("| a | |"), m.cells("| a \\| b |"), m.cells("a | b |"), m.cells("| a | b")), (["a", ""], ["a | b"], None, None))
+        self.assertEqual(m.tables(text.replace("\n", "\r\n")), (tables, stray))                 # Windows line ends
+        self.assertEqual(m.tables("\ufeff" + text[7:]), m.tables(text[7:]))                      # a byte-order mark before a table
+        self.assertEqual(m.tables(text[7:])[0][0].line, 1)
+        def wrong(text):
+            found, problems = m.tables(text)
+            return [(i, what) for i, what in problems]
+        table = "| A | B |\n|---|---|\n| 1 | 2 |\n"
+        self.assertEqual(wrong("text\n\n" + table + "\ntext\n"), [])
+        self.assertEqual(wrong("# Heading\n\n" + table), [])
+        # Inside a table every bar divides, between backticks too: the row has too many cells.
+        for row in ("| `a | b` | 2 |\n", "| 1 | 2 | 3 |\n", "| 1 |\n", "| 1 | 2 | |\n"):
+            self.assertEqual(wrong(table + row), [(4, m.CELL_COUNT)], row)
+        # The header and the line of dashes must agree.
+        self.assertEqual(wrong("| A | B | C |\n|---|\n| 1 | 2 | 3 |\n"), [(2, m.HEAD_COUNT)])
+        self.assertEqual(wrong("| A | B |\n|---|x|\n| 1 | 2 |\n")[0][1], m.NO_TABLE)
+        self.assertEqual(wrong("| A | B |\n|| --- | --- |\n| 1 | 2 |\n")[0][1], m.NO_TABLE)        # an empty cell in the line of dashes
+        self.assertEqual([i for i, _ in wrong("|| A | B |\n||---|---|\n|| 1 | 2 |\n")], [1, 2, 3])
+        self.assertEqual(wrong("|| A | B |\n|---|---|---|\n| | 1 | 2 |\n"), [])                    # a first column without a name is a column
+        # Only spaces and tabs may follow the last bar, and stand around the dashes: other white space is text.
+        for odd in ("\u00a0", "\u2003", "\x0b", "\x0c", "\u200b"):
+            self.assertEqual(wrong("| A | B |" + odd + "\n|---|---|\n| 1 | 2 |\n"), [(1, m.OUTER_BARS)], ascii(odd))
+            self.assertEqual(wrong(table + "| 1 | 2 |" + odd + "\n"), [(4, m.OUTER_BARS)], ascii(odd))
+            self.assertEqual([what for _, what in wrong("| A | B |\n|---|---|" + odd + "\n| 1 | 2 |\n")], [m.NO_TABLE] * 3, ascii(odd))
+            self.assertEqual([what for _, what in wrong("| A | B |\n|---|-" + odd + "-|\n| 1 | 2 |\n")], [m.NO_TABLE] * 3, ascii(odd))
+            self.assertTrue(wrong("| A | B |\n|---|" + odd + "---|\n| 1 | 2 |\n"), ascii(odd))
+        self.assertEqual(wrong("| A | B | \t\n|---|---|\t \n| 1 | 2 |  \n"), [])
+        # Outer bars, and the start of the line.
+        self.assertEqual(wrong("A | B\n---|---\n1 | 2\n"), [(1, m.OUTER_BARS), (2, m.OUTER_BARS), (3, m.OUTER_BARS)])
+        self.assertEqual(wrong(table + "1 | 2 |\n"), [(4, m.OUTER_BARS)])
+        self.assertEqual(wrong(table + "| 1 | 2\n"), [(4, m.OUTER_BARS)])
+        self.assertEqual(wrong(table + "| 1 | 2 \\|\n"), [(4, m.OUTER_BARS)])
+        self.assertEqual(wrong(table + "\\` | 1 | `2`\n"), [(4, m.OUTER_BARS)])                  # `\\`` opens no code span
+        self.assertEqual(wrong(table + "see `x | 1 | `y\n"), [(4, m.AFTER_TABLE)])               # backticks hide its bars: not a row
+        for lead in ("  ", "    ", "\t", "- ", "> ", "1. "):
+            marks = wrong(lead + "| A | B |\n" + " " * len(lead) + "|---|---|\n" + " " * len(lead) + "| 1 | 2 |\n")
+            self.assertEqual([i for i, _ in marks], [1, 2, 3], lead)
+            self.assertEqual({what for _, what in marks}, {m.INDENTED}, lead)
+        # An empty line before and after.
+        self.assertEqual(wrong("text\n" + table), [(2, m.BEFORE_TABLE)])
+        self.assertEqual(wrong("# Heading\n" + table), [(2, m.BEFORE_TABLE)])
+        self.assertEqual(wrong(table + "text\n"), [(4, m.AFTER_TABLE)])
+        self.assertEqual(wrong(table + "```\ncode\n```\n"), [(4, m.AFTER_TABLE)])
+        self.assertEqual(wrong("```\ncode\n```\n" + table), [(4, m.BEFORE_TABLE)])
+        # Two backslashes before a bar.
+        self.assertEqual(wrong(table + "| 1 \\\\| 2 |\n"), [(4, m.TWO_BACKSLASHES)])
+        self.assertEqual(wrong(table + "| 1 \\\\ | 2 |\n"), [])
+        self.assertEqual(wrong("text\n\na \\\\| b\n"), [(3, m.NO_TABLE)])                             # outside a table too
+        self.assertEqual(wrong("text\n\na \\| b and \\\\ c\n"), [])
+        # Two tables with no empty line between them: the second rule is reported, not read as a row.
+        found, marks = m.tables("| R | D |\n|---|---|\n| a | b |\n| Lean name | Verdict |\n|---|---|\n| x | Differs |\n")
+        self.assertEqual(([t.line for t in found], marks), ([1], [(5, m.SECOND_RULE)]))
+        # Fenced blocks and HTML comments are not read; whatever makes them doubtful is reported.
+        self.assertEqual(m.tables("```markdown\n| A | B |\n|---|---|\n| 1 | 2 |\n```\n~~~~\n| x | y |\n~~~\n```\n~~~~~\n"), ([], []))
+        self.assertEqual(m.tables("<!--\n| A | B |\n|---|---|\n```\n| 1 | 2 |\n-->\n<!-- a | b -->\n<!---->\n"), ([], []))
+        self.assertEqual(m.tables("```\n    ```\n| a | b |\n```\n"), ([], []))                  # four spaces in: a line of the code
+        for line in ("<!-->", "<!--->", "<!--> -->"):                                           # a whole comment for some programs only
+            self.assertEqual(wrong(line + "\n\n" + table + "\n<!-- end -->\n"), [(1, m.COMMENT_FORM)], line)
+        self.assertEqual(wrong("text\n```lean\ntheorem t\n| a | b |\n"), [(2, m.UNCLOSED_FENCE), (4, m.NO_TABLE)])
+        self.assertEqual(wrong("a\n<!-- note\n| a | b |\n"), [(2, m.UNCLOSED_COMMENT), (3, m.NO_TABLE)])
+        for line in ("- ```lean", "  ```", "    ```", "\t```", "> ```", "1. ~~~", "```note```", "``` a `b`"):
+            self.assertEqual(wrong("text\n\n" + line + "\ncode\n"), [(3, m.FENCE_FORM)], line)
+        self.assertEqual(wrong("```\ncode\n  ```\n"), [(3, m.FENCE_FORM)])                       # a closing fence after spaces
+        for line in ("Note: `<!--` starts a comment.", "| 1 | 2 <!-- |", "text <!-- hidden -->", " <!-- x -->", "Note <!-->"):
+            self.assertIn((3, m.COMMENT_FORM), wrong("text\n\n" + line + "\n\n"), line)
+        self.assertEqual(wrong("<!-- a --> | b |\n"), [(1, m.COMMENT_FORM)])
+        self.assertEqual(wrong("<!--\na\n--> text\n"), [(3, m.COMMENT_FORM)])
+        for line in ("<div>", "</div>", "<details>", "<pre>", "<script>", "<br/>", "<b>bold</b> text", "- <div>", "<!DOCTYPE html>", "<?php"):
+            self.assertEqual(wrong("text\n\n" + line + "\n\n"), [(3, m.RAW_HTML)], line)
+        for line in ("<https://arxiv.org/abs/0000.00000> is the paper", "a < b and c > d", "< 1", "x --> y", "<x@example.org>"):
+            self.assertEqual(wrong("text\n\n" + line + "\n\n"), [], line)
+        self.assertEqual(wrong("---\ntitle: x\n---\n\n" + table), [(1, m.FRONT_MATTER)])
+
+    def test_column_names_and_cells(self):
+        """How a header cell names a column and what a cell says (no Lean needed)."""
+        m = self.project(Project({}, [])).module()
+        for cell in ("Lean name", "**Lean name**", "__Lean name__", "`Lean  name`", "LEAN NAME", "Lean\u00a0name", "_Lean name:_"):
+            self.assertEqual(m.column(cell), "lean name", cell)
+        # The cells the gate reads have one exact form each.
+        for cell, name in (("`P.a`", "P.a"), ("``P.a``", "P.a"), ("` P.a `", "P.a"), ("`P.plain_`", "P.plain_"), ("`_root_.P.a'`", "_root_.P.a'"),
+                           ("`P.«odd name»`", "P.«odd name»"), (" `P.a`\t", "P.a")):
+            self.assertEqual(m.name_in(cell), name, cell)
+        for cell in ("P.a", "P.plain_", "P._plain_", "_P.plain_", "**`P.a`**", "*`P.a`*", "`P.a`, `P.b`", "`P.a` (again)", "`P.a` `P.b`", "``P.a`", "`P.a``", "",
+                     "` `", "`P.a b`", "P.lemma\\_2\\_3", "~~`P.a`~~", "`P.a`\u200b", "`P.a\u200b`", "`P.a`\u00a0", "`P.a<br>`", "`P.«a  b»`", "`P.« a»`", "`P.«»`", "P.«:x:»"):
+            self.assertEqual(m.name_in(cell), None, ascii(cell))
+        for name, ok in (("P.plain_", True), ("_root_.P.a'", True), ("P.«odd name»", True), ("P.«odd-name»", True), ("P.«*a*»", True), ("P.«»", False),
+                         ("P.«a\u200bb»", False), ("P.«a\tb»", False), ("P.«a", False), ("a-b", False), ("Nat.succ!", True), ("αβ.ℝ₁", True), ("", False),
+                         ("P.plain\u200b", False), ("P.pl ain", False), ("P.plain\u00a0", False), ("P.a,P.b", False), ("P.a\x00", False), ("(P.a)", False),
+                         ("P.«a  b»", False), ("P.«a b »", False), ("P.« a»", False), ("P.«a\u00a0b»", False),
+                         ("?", False), ("_", False), ("...", False), ("'", False), ("!?", False), ("x?", True), ("_x", True), ("«?»", True),
+                         # Characters Lean takes in a name that Python does not call letters, and some it does not take.
+                         ("P.\u2118", True), ("\u2118", True), ("P.a\u2099", True), ("P.x\u2080", True), ("P.\u1fff", False),
+                         ("P.a\u2192b", False), ("P.a\u00d7b", False)):
+            self.assertEqual(m.is_name(name), ok, ascii(name))
+        for cell in ("Faithful", "faithful", "FAITHFUL.", "**Faithful**", "__Faithful.__", "*Faithful*", "_Faithful_", "`Faithful`", "**Faithful**.", " Faithful \t"):
+            self.assertEqual(m.verdict_in(cell), "faithful", cell)
+        for cell in ("Faithful to a documented correction", "**Faithful  to a\tdocumented correction.**", "`faithful to a documented correction`"):
+            self.assertEqual(m.verdict_in(cell), "faithful to a documented correction", cell)
+        for cell in ("Faithful*", "*Faithful", "**Faithful*", "*Faithful**", "*_Faithful_*", "Faithful_", "`Faithful", "Faithful`", "\\`Faithful\\`", "Faithful..", "Faithful...",
+                     "**Faithful.**.", "Faithful?", "~~Faithful~~", "Faithful (mostly)", "Faithful, but see notes", "Not faithful", "Faith&#102;ul", "<s>Faithful</s>",
+                     "[Faithful](x)", "Faithful\u200b", "Faithful\u00a0", "*Faithful\u00a0*", "**Faithful\u00a0**", "_Faithful\u2003_", "*\u00a0Faithful*", "*Faithful\x0c*",
+                     "* Faithful *", "Faithful to a documented\u00a0correction", "Faithful to a documented correction*", "Faithful to an undocumented correction", "Differs", ""):
+            self.assertNotIn(m.verdict_in(cell), m.FAITHFUL, ascii(cell))
+        fp = "0123456789abcdef" * 4
+        for cell in (fp, "`" + fp + "`", "``" + fp.upper() + "``", "  " + fp + "\t"):
+            self.assertEqual(m.print_in(cell), fp, cell)
+        for cell in (fp + "*", "*" + fp + "*", "**" + fp + "**", "`" + fp, fp + "`", "~~" + fp + "~~", fp[:-1], fp + "0", fp + "\u200b", "` " + fp + "`", fp[:32] + " " + fp[32:], ""):
+            self.assertNotEqual(m.print_in(cell), fp, ascii(cell))
+        # The Lean names of a results row: names between backticks, and separators, only.
+        for cell, names in (("`P.a`", ["P.a"]), ("`P.a`, `P.b`", ["P.a", "P.b"]), ("``P.a``; ``P.b``", ["P.a", "P.b"]), ("`P.a`<br>`P.b` `P.c_d`", ["P.a", "P.b", "P.c_d"]),
+                            ("`P.a`<BR/>`P.b`<br />`P.c`,", ["P.a", "P.b", "P.c"]), ("", []), ("–", []), ("---", []), (" `P.a` ", ["P.a"]),
+                            ("P.a", None), ("TODO", None), ("**`P.a`**", None), ("**P.a**", None), ("P.a, P.b_c", None), ("P._plain_", None), ("_P.a_, _P.b_", None), ("P.«*a*»", None),
+                            ("`P.a` (part i only; part ii open)", None), ("~~`P.a`~~", None), ("``P.a`", None), ("`P.a`, **P.b**", None), ("P.d\\_claim", None),
+                            ("`P.a` and `P.b`", None), ("n/a", None), ("`P.a`\u200b", None), ("`P.a`, see notes", None), ("`P.a` `", None), ("`P.a`,` `", None),
+                            ("`P.a<br>`", None), ("`<br>P.a`", None), ("`P.a`<br\u00a0/>`P.b`", None), ("`P.a` – `P.b`", None), ("`P.a`—`P.b`", None), ("`P.a`-`P.b`", None),
+                            ("`P.a` ---", None), ("`-`", None), ("`P.a`P.b", None), ("P.a`P.b`", None), ("`P.a``P.b`", None), ("`P.a`\u00a0`P.b`", None), ("- `P.a`", None),
+                            ("- -", None), ("`?`", None), ("`_`", None), ("`P.a`, `.`", None)):
+            self.assertEqual(m.names_in(cell), names, ascii(cell))
+
+    def test_the_first_line_that_cannot_be_read_is_reported(self):
+        """Several things wrong in one file (no Lean needed): the gate names the one nearest the top."""
+        p = self.project(Project({}, ["P.a", "P.b"]))
+        m = p.module()
+        p.write("sources/p/RESULTS.md", RESULTS_HEAD + "| Lemma 1 | main.tex:1 | `P.a` | proved | |\n| Lemma 2 | main.tex:2 |\n"
+                "\ncut | off\n\n| Remark | Text |\n|---|---|\n| 1 | free |\n")
+        rows, error = m.results(p.path("sources/p"))
+        self.assertEqual(rows, [])
+        self.assertIn("sources/p/RESULTS.md, line 4: a row whose number of cells is not the number of its table's columns", error)
+        p.write("sources/p/RESULTS.md", RESULTS_HEAD + "| Lemma 1 | main.tex:1 | `P.a` | proved | |\n"
+                "\n| Remark | Text |\n|---|---|\n| 1 | free |\n\ncut | off\n")
+        rows, error = m.results(p.path("sources/p"))
+        self.assertEqual(rows, [])
+        self.assertIn("sources/p/RESULTS.md, line 5: a table without the columns `Lean name` and `Notes`", error)
+        head = "| Lean name | Verdict | Fingerprint |\n|---|---|---|\n"
+        p.write("sources/p/REVIEW.md", head + "| `P.a` | Faithful | `00` |\n| `P.b` | Differs |\n\ncut | off\n\n| Name | Verdict |\n|---|---|\n| x | y |\n")
+        rows = m.reviews(p.path("sources/p"))
+        self.assertEqual((dict(rows), rows.unreadable[0]), ({"P.a": ("faithful", "`00`")}, 4))
+        self.assertIn("number of cells", rows.unreadable[1])
+        self.assertIn("REVIEW.md, line 4: a row whose number of cells", m.unreviewed("P.a", {"print": {}}, rows))
+        p.write("sources/p/REVIEW.md", head + "| `P.a` | Faithful | `00` |\n")
+        rows = m.reviews(p.path("sources/p"))
+        self.assertEqual((dict(rows), rows.unreadable), ({"P.a": ("faithful", "`00`")}, None))
+
+
+FP1, FP2 = "1" * 64, "2" * 64
+REVIEWED = ("| Lean name | Verdict | Fingerprint | Notes |\n|---|---|---|---|\n"
+            f"| `P.plain` | Faithful | `{FP1}` | ok |\n| `P.other` | Faithful | `{FP2}` | ok |\n")
+DIFFERS = f"| Lean name | Verdict | Fingerprint |\n|---|---|---|\n| `P.plain` | Differs | `{FP1}` |\n"
+LEAN_BLOCK = "\n```lean\nexample : True := trivial\n```\n"
+
+class WhatTheReaderSees(GateTest):
+    """Review and results files written so that a program that shows Markdown and a careless reader of the
+    file would disagree: a `Differs` row the page shows and the reader might skip, a `Faithful` table the page
+    does not show as one. Each was found by an outside audit of an earlier reader. In every case the gate
+    either reads the file as the page shows it or refuses to rely on it. (No Lean is needed: these test the
+    reading of the files; that an unreadable file stops every row from counting is tested in `Tables`.)"""
+
+    def setUp(self):
+        # Every name the files below use is a claim, so that a file is refused for how it is written and not
+        # because it has a row for something that is no claim (which has its own test).
+        self.p = self.project(Project({}, ["P.plain", "P.other", "P.pl_ain", "P.plain_", "P.\u00aba  b\u00bb", "P.\u00aba b\u00bb"]))
+        self.m = self.p.module()
+
+    def review(self, text):
+        f = self.p.path("sources/p/REVIEW.md")
+        f.write_bytes(text if isinstance(text, bytes) else text.encode())
+        return self.m.reviews(self.p.path("sources/p"))
+
+    def results(self, text):
+        self.p.path("sources/p/RESULTS.md").write_text(text)
+        return self.m.results(self.p.path("sources/p"))
+
+    def test_the_plain_files_are_read(self):
+        rows = self.review(REVIEWED + "\nA second round:\n\n" + DIFFERS + LEAN_BLOCK)
+        self.assertEqual((rows.unreadable, rows["P.plain"], rows["P.other"]), (None, ("differs", FP1), ("faithful", FP2)))
+        rows = self.review(REVIEWED)
+        self.assertEqual((rows.unreadable, rows["P.plain"]), (None, ("faithful", FP1)))
+
+    def test_a_differs_table_the_page_shows_is_not_passed_over(self):
+        shown = {
+            "a fence opened in a list item": REVIEWED + "\n- ```lean\n  example : True := trivial\n  ```\n\n" + DIFFERS + LEAN_BLOCK,
+            "a fence after four spaces, which is code and opens nothing": REVIEWED + "\n    ```\n\n" + DIFFERS + LEAN_BLOCK,
+            "a fence after a tab": REVIEWED + "\n\t```\n\n" + DIFFERS + LEAN_BLOCK,
+            "three backticks that are a code span": REVIEWED + "\n```note```\n\n" + DIFFERS + LEAN_BLOCK,
+            "comment marks between backticks": REVIEWED + "\nNote: `<!--` starts a comment.\n\n" + DIFFERS + "\nNote: `-->` ends it.\n",
+            "a comment opened in one row and closed in the next": REVIEWED.replace("| ok |\n", "| ok <!-- |\n", 1).replace("| `P.other` | Faithful", "| `P.plain` | Differs").replace(f"`{FP2}` | ok |", f"`{FP1}` | -->"),
+            "a table in a list item": REVIEWED + "\n- | Lean name | Verdict | Fingerprint | Notes |\n  |---|---|---|---|\n  | `P.plain` | Differs | `" + FP1 + "` | wrong |\n",
+            "bold marks written with underscores": REVIEWED + "\n" + DIFFERS.replace("Lean name", "__Lean name__").replace("Verdict", "__Verdict__").replace("Fingerprint", "__Fingerprint__"),
+            "a fence opened inside a comment": REVIEWED + "\n<!--\n```\n-->\n\n" + DIFFERS + LEAN_BLOCK + "<!-- ok -->\n",
+            "a comment opened inside a code block": REVIEWED + "\n```\n<!--\n```\n\n" + DIFFERS + "\n<!-- ok -->\n",
+            "a row without outer bars whose backticks span its bars": REVIEWED.replace("| Lean name | Verdict | Fingerprint | Notes |\n|---|---|---|---|", "Notes | Lean name | Verdict | Fingerprint\n---|---|---|---")
+                                                                              .replace("| `P.plain` | Faithful | `" + FP1 + "` | ok |", "ok | `P.plain` | Faithful | `" + FP1 + "`")
+                                                                              .replace("| `P.other` | Faithful | `" + FP2 + "` | ok |", "ok | `P.other` | Faithful | `" + FP2 + "`") + "\\` | `P.plain` | Differs | `" + FP1 + "`\n",
+            "a row with a bar too many": ("| Result | Lean name | Verdict | Fingerprint |\n|---|---|---|---|\n" f"| Lemma 1 | `P.plain` | Faithful | `{FP1}` |\n"
+                                          f"| Lemma 1 (|x| <= 1) | `P.plain` | Differs | `{FP1}` |\n"),
+            "a comment that closes at once": REVIEWED + "\nNote <!-->\n\n" + DIFFERS + "\n<!-- end -->\n",
+            "html before a fence": REVIEWED + "\n<div>\n```\n</div>\n\n" + DIFFERS + LEAN_BLOCK,
+            "settings at the top of the file": "---\n```\n---\n\n" + REVIEWED + "\n" + DIFFERS + LEAN_BLOCK,
+            "a row of text directly under the table": REVIEWED + "P.plain differs\n",
+            "a second verdict column": REVIEWED.replace("Notes |", "Verdict |").replace("| ok |\n", "| Differs |\n"),
+            "a heading as the column name": REVIEWED + "\n" + DIFFERS.replace("Verdict", "Verdict (round 2)"),
+            "three column names with something added": REVIEWED + "\n" + DIFFERS.replace("Lean name", "Lean name (again)").replace("Verdict", "Verdicts").replace("Fingerprint", "Fingerprints"),
+            "a table under a paragraph": REVIEWED + "\nRound 2:\n" + DIFFERS,
+            "old Mac line ends": (REVIEWED + "\n" + DIFFERS).replace("\n", "\r"),
+            "a name written with Markdown's backslashes": REVIEWED.replace("P.plain", "P.pl_ain") + "\n" + DIFFERS.replace("`P.plain`", "P.pl\\_ain").replace("P.plain", "P.pl_ain"),
+            "a name written as an HTML entity": REVIEWED + "\n" + DIFFERS.replace("`P.plain`", "P.pl&#97;in"),
+            "two names in one row": REVIEWED + "\n" + DIFFERS.replace("`P.plain`", "`P.plain`, `P.other`"),
+            "a name with a remark": REVIEWED + "\n" + DIFFERS.replace("`P.plain`", "`P.plain` (again)"),
+            "no name": REVIEWED + "\n" + DIFFERS.replace("`P.plain`", ""),
+            "a line of nothing but a no-break space under the table": REVIEWED + "\u00a0\nP.plain differs\n",
+            "a name that ends in an underscore, later without backticks": REVIEWED.replace("P.plain", "P.plain_") + f"| P.plain_ | Differs | `{FP1}` | |\n",
+            "a name shown in italics by its own underscores": REVIEWED + f"| P._plain_ | Differs | `{FP1}` | |\n",
+            "a name with a character that does not show": REVIEWED + f"| `P.plain\u200b` | Differs | `{FP1}` | |\n",
+            "a name with a no-break space after it": REVIEWED + f"| `P.plain\u00a0` | Differs | `{FP1}` | |\n",
+            "a name without backticks": REVIEWED + f"| P.plain | Differs | `{FP1}` | |\n",
+            "a name in bold": REVIEWED + f"| **`P.plain`** | Differs | `{FP1}` | |\n",
+            "a name between guillemets with two spaces, later with one": REVIEWED.replace("P.plain", "P.«a  b»") + f"| `P.«a b»` | Differs | `{FP1}` | |\n",
+        }
+        for what, text in shown.items():
+            rows = self.review(text)
+            last = rows.get("P.plain", rows.get("P.pl_ain", rows.get("P.plain_", rows.get("P.«a  b»", ("",)))))[0]
+            self.assertTrue(rows.unreadable or last == "differs", (what, dict(rows)))
+
+    def test_a_verdict_with_something_added_is_not_faithful(self):
+        for verdict in ("Faithful*", "*Faithful", "Faithful_", "`Faithful", "Faithful`", "\\`Faithful\\`", "Faithful...", "Faithful..", "Faithful?",
+                        "~~Faithful~~", "Faithful (mostly)", "Faithful, but see notes", "Not faithful", "Faith&#102;ul", "<s>Faithful</s>",
+                        "Faithful <!-- no -->", "[Faithful](x)", "Faithful\u200b", "Faithful to a documented correction*", "Faithful to an undocumented correction",
+                        "*Faithful\u00a0*", "**Faithful\u00a0**", "_Faithful\u00a0_", "*\u00a0Faithful*", "*Faithful\u2003*", "*Faithful\x0c*", "Faithful\u00a0",
+                        "*Faithful to a documented correction\u00a0*", "**Faithful.**."):
+            rows = self.review(f"| Lean name | Verdict | Fingerprint | Notes |\n|---|---|---|---|\n| `P.plain` | {verdict} | `{FP1}` | *a reservation |\n")
+            self.assertTrue(rows.unreadable or rows["P.plain"][0] not in self.m.FAITHFUL, (verdict, dict(rows)))
+        for fp in (FP1 + "*", "`" + FP1, FP1 + "`", "~~" + FP1 + "~~", FP1[:-1], FP1 + "\u200b"):
+            rows = self.review(f"| Lean name | Verdict | Fingerprint |\n|---|---|---|\n| `P.plain` | Faithful | {fp} |\n")
+            self.assertTrue(rows.unreadable or rows["P.plain"][1] != FP1, (fp, dict(rows)))
+
+    def test_a_faithful_table_the_page_does_not_show_is_not_counted(self):
+        hidden = {
+            "a fence after four spaces inside a code block does not close it": "```markdown\n    ```\n" + REVIEWED + "```\n" + LEAN_BLOCK,
+            "a table after four spaces is code": "".join("    " + l + "\n" for l in REVIEWED.splitlines()),
+            "a table after a tab is code": "".join("\t" + l + "\n" for l in REVIEWED.splitlines()),
+            "a byte-order mark before a fence": b"\xef\xbb\xbf" + ("```markdown\n" + REVIEWED + "```\n" + LEAN_BLOCK).encode(),
+            "a line of dashes with too few cells": REVIEWED.replace("|---|---|---|---|", "|---|"),
+            "two bars at the start of every line": REVIEWED.replace("\n|", "\n||").replace("| Lean name", "|| Lean name", 1),
+            "two bars at both ends of the line of dashes": REVIEWED.replace("|---|---|---|---|", "||---|---|---|---||"),
+            "a no-break space after the line of dashes": REVIEWED.replace("|---|---|---|---|", "|---|---|---|---|\u00a0"),
+            "a no-break space after the header": REVIEWED.replace("Notes |\n", "Notes |\u00a0\n"),
+            "a no-break space among the dashes": REVIEWED.replace("|---|---|---|---|", "|---|-\u00a0-|---|---|"),
+            "a comment of five characters, open for some programs": "<!-->\n\n" + REVIEWED,
+            "a comment after the line of dashes": REVIEWED.replace("|---|---|---|---|", "|---|---|---|---| <!-- align -->"),
+            "a table in a quotation": "".join("> " + l + "\n" for l in REVIEWED.splitlines()),
+            "a table in a pre block": "<pre>\n\n" + REVIEWED + "\n</pre>\n",
+            "a table in a comment": "<!--\n" + REVIEWED + "-->\n",
+            "a table in a code block": "~~~\n" + REVIEWED + "~~~\n",
+            "a table in a code block closed by a longer fence": "```\n" + REVIEWED + "`````\n",
+        }
+        for what, text in hidden.items():
+            rows = self.review(text)
+            self.assertTrue(rows.unreadable or "P.plain" not in rows, (what, dict(rows), rows.unreadable))
+
+    def test_a_row_is_about_a_claim_under_the_name_the_list_gives_it(self):
+        """Lean finds one declaration under several spellings; the gate counts a review row only under the
+        spelling claims.txt has, and does not pass over a row under any other name."""
+        self.assertEqual(self.review(REVIEWED).unreadable, None)
+        for name in ("P.«plain»", "_root_.P.plain", "P.plain?", "p.plain", "P.Plain", "P.plain'", "_private.P.0.P.plain", "P.gone"):
+            for verdict in ("Differs", "Faithful"):
+                rows = self.review(REVIEWED + f"| `{name}` | {verdict} | `{FP1}` | |\n")
+                self.assertEqual(rows.unreadable and rows.unreadable[0], 5, (name, rows.unreadable))
+                self.assertIn(f"a row for `{name}`, which claims.txt does not list", rows.unreadable[1])
+                self.assertIn("REVIEW.md, line 5: a row for", self.m.unreviewed("P.plain", {"print": {}}, rows))
+        # The same letter written in two ways (one character, or a letter and a combining accent) is two names.
+        one, two = "P.\u00abcaf\u00e9\u00bb", "P.\u00abcafe\u0301\u00bb"
+        self.assertTrue(self.m.is_name(one) and self.m.is_name(two))
+        self.p.write("sources/p/claims.txt", one + "\n")
+        table = "| Lean name | Verdict | Fingerprint |\n|---|---|---|\n"
+        rows = self.review(table + f"| `{one}` | Faithful | `{FP1}` |\n")
+        self.assertEqual((rows.unreadable, rows[one]), (None, ("faithful", FP1)))
+        rows = self.review(table + f"| `{one}` | Faithful | `{FP1}` |\n| `{two}` | Differs | `{FP1}` |\n")
+        self.assertEqual(rows.unreadable and rows.unreadable[0], 4, rows.unreadable)
+        # A file with no table needs no list of claims.
+        self.p.path("sources/p/claims.txt").unlink()
+        self.assertEqual(self.review("# Review\n\nNothing yet.\n").unreadable, None)
+
+    def test_a_cell_that_was_meant_well_gets_advice(self):
+        fp = {"print": {"statement": FP1, "depends": []}}
+        said = self.m.unreviewed("P.plain", fp, self.review(REVIEWED.replace("| Faithful |", "| Faithful (see notes) |", 1)))
+        self.assertIn('says "faithful (see notes)"', said)
+        self.assertIn("with nothing added", said)
+        said = self.m.unreviewed("P.plain", fp, self.review(REVIEWED.replace("| Faithful |", "| Differs |", 1)))
+        self.assertNotIn("with nothing added", said)
+        said = self.m.unreviewed("P.plain", fp, self.review(REVIEWED.replace(f"`{FP1}`", f"`{FP1[:12]}…`", 1)))
+        self.assertIn("no fingerprint the gate can read", said)
+        said = self.m.unreviewed("P.plain", fp, self.review(REVIEWED.replace(f"`{FP1}`", f"`{FP2}`", 1)))
+        self.assertNotIn("no fingerprint the gate can read", said)
+
+    def test_a_byte_order_mark_in_the_list_of_claims(self):
+        self.p.path("sources/p/claims.txt").write_bytes(b"\xef\xbb\xbfP.plain\r\n# a comment\r\n\r\nP.other\r\n")
+        self.assertEqual(self.m.claim_names(self.p.path("sources/p")), ["P.plain", "P.other"])
+
+    def test_honest_ways_of_writing_a_review_row(self):
+        for row in (f"| `P.plain` | __Faithful__ | `{FP1}` | ok |", f"| ``P.plain`` | **Faithful.** | {FP1} | |", f"| `P.plain` | faithful | `{FP1.upper()}` | |  ",
+                    f"| `P.plain` | Faithful  to a documented correction | `{FP1}` | see `\\|x\\|` |", f"| `P.plain` | **Faithful**. | `{FP1}` | *with* a note_ |"):
+            rows = self.review("\ufeff# Review\r\n\r\n| Lean name | Verdict | Fingerprint | Notes |\r\n|---|---|---|---|\r\n" + row + "\r\n")
+            self.assertEqual((rows.unreadable, rows["P.plain"][1]), (None, FP1), row)
+            self.assertIn(rows["P.plain"][0], self.m.FAITHFUL, row)
+
+    def test_the_messages_say_what_to_change(self):
+        rows = self.review(REVIEWED.replace("Notes |", "Prior verdict |"))
+        self.assertIn("a column named `Prior verdict`", rows.unreadable[1])
+        rows = self.review(REVIEWED + f"| P.plain | Differs | `{FP1}` | |\n")
+        self.assertEqual(rows.unreadable[0], 5)
+        self.assertIn("between backticks", rows.unreadable[1])
+        rows = self.review(REVIEWED + f"| `P.plain` | Faithful | `{FP1}` | ends with \\\\|\n")
+        self.assertEqual(rows.unreadable, (5, self.m.TWO_BACKSLASHES))
+        rows = self.review("Write a backtick as \\` and a bar as `|`.\n\n" + REVIEWED)
+        self.assertEqual(rows.unreadable, None)
+        for message in (self.m.NO_TABLE, self.m.CELL_COUNT):
+            self.assertIn("\\lvert", message)
+        self.assertIn('says "**faithful.**."', self.m.unreviewed("P.plain", {"print": {}}, self.review(REVIEWED.replace("| Faithful |", "| **Faithful.**. |", 1))))
+
+    def test_a_result_the_page_shows_is_not_passed_over(self):
+        head = "| Result | Where | Lean name | Status | Notes |\n|---|---|---|---|---|\n"
+        two = "| Lemma 1 | main.tex:10 | `P.plain` | proved | |\n| Lemma 2 | main.tex:20 | `P.other` | proved | |\n"
+        rows, error = self.results(head + two)
+        self.assertEqual(([r["names"] for r in rows], error), ([["P.plain"], ["P.other"]], None))
+        rows, error = self.results(head + two + "| Theorem 3 | main.tex:30 | | not started | |\n")
+        self.assertEqual(([r["names"] for r in rows], error), ([["P.plain"], ["P.other"], []], None))
+        bare = "Result | Where | Lean name | Status | Notes\n---|---|---|---|---\nLemma 1 | main.tex:10 | `P.plain` | proved | ok\nLemma 2 | main.tex:20 | `P.other` | proved | ok\n"
+        for what, text in {
+            "a comment opened in one row and closed in the next": head + two.replace("| |\n| Lemma 2", "| |\n| Lemma 2").replace("`P.other` | proved | |", "`P.other` | proved | ok <!-- |") + "| Theorem 3 | main.tex:30 | | not started | -->\n",
+            "escaped backticks in a row without outer bars": bare + "Theorem 3 (\\`a) | main.tex:30 | | not started | see \\`b\n",
+            "backticks that span the bars of a row without outer bars": bare + "Theorem 3 (uses `x) | main.tex:30 | | not started | see `y\n",
+            "a row under a table, cut off by nothing": head + two + "Theorem 3, not started\n",
+            "a second notes column": head.replace("Status", "Notes") + two,
+        }.items():
+            rows, error = self.results(text)
+            self.assertTrue(error and not rows, (what, rows))
+        rows, error = self.results(head + "| Theorem 1 | main.tex:10 | ``P.plain``, ``P.other`` | proved | |\n")
+        self.assertEqual(([r["names"] for r in rows], [r["odd"] for r in rows], error), ([["P.plain", "P.other"]], [False], None))
+        # A `Lean name` cell with more than names in it: the page shows the rest, so the row is not read as done.
+        for cell in ("`P.plain` (part i only; part ii open)", "~~`P.plain`~~", "``P.plain`", "`P.plain`, **P.other**", "`P.plain`\u200b", "`P.plain<br>`",
+                     "`P.plain`<br\u00a0/>`P.other`", "P._plain_", "_P.plain_, _P.other_", "P.«*a*»", "`P.plain` – `P.other`", "`P.plain`P.other", "P.plain"):
+            rows, error = self.results(head + f"| Theorem 1 | main.tex:10 | {cell} | proved | |\n")
+            self.assertEqual(([r["names"] for r in rows], [r["odd"] for r in rows], error), ([[]], [True], None), cell)
+        rows, error = self.results(head + "| Theorem 1 | main.tex:10 | `P.plain`, P.part_ii_unproved | partial | |\n")
+        self.assertEqual(([r["names"] for r in rows], [r["odd"] for r in rows]), ([[]], [True]))
+        rows, error = self.results(head.replace("Where", "Lean name (part 2)") + "| Theorem 1 | `P.unproved` | `P.plain` | proved | |\n")
+        self.assertTrue(error and "a second column for Lean names (`Lean name (part 2)`)" in error and not rows, error)
+        for odd, text in {"two bars at the start": (head + two).replace("\n|", "\n||").replace("| Result", "|| Result", 1),
+                          "a no-break space after the line of dashes": (head + two).replace("|---|---|---|---|---|", "|---|---|---|---|---|\u00a0")}.items():
+            rows, error = self.results(text)
+            self.assertTrue(error and not rows, (odd, rows))
+
+
+class Repeats(GateTest):
+    """A claim named by more than one row counts for the later rows only if they say `same as`."""
+
+    def one_claim(self, rows):
+        p = finished(self.world())
+        with_claims(p, ["P.plain"])
+        p.write("sources/p/RESULTS.md", RESULTS_HEAD + rows)
+        return p
+
+    def test_eight_rows_naming_one_claim(self):
+        p = self.one_claim("".join(f"| Lemma {i} | main.tex:{i} | `P.plain` | proved | |\n" for i in range(1, 9)))
+        out = not_finished(self, p, "paper p: 1 of 8 results proved", "Lemma 2 (", "same as")
+        self.assertEqual(len(reasons(out)), 1, out)
+        code, _ = p.run(sys.executable, "tools/progress.py")
+        md, page = p.read("PROGRESS.md"), p.read("progress.html")
+        self.assertEqual(bars(md), [(1, 8), (1, 8), (1, 8)])
+        self.assertEqual(html_bars(page), [(1, 8), (1, 8), (1, 8)])
+        self.assertNotIn("100%", section(md, "p"))
+        for text in (md, page):
+            self.assertIn("7 row(s) of RESULTS.md name a claim that an earlier row already names", text)
+            self.assertNotIn("not yet written in Lean", text)             # a repeated row is not called unwritten as well
+
+    def test_a_restated_result_says_same_as(self):
+        for notes in ("same as Lemma 1", "Same as `P.plain`", "**same as** Lemma 1: the introduction's wording",
+                      "same as Lemma 1. Restated in the introduction", "same as P.plain (Theorem A of the introduction)"):
+            p = self.one_claim("| Lemma 1 | main.tex:10 | `P.plain` | proved | |\n"
+                               f"| Theorem A | main.tex:2 | `P.plain` | proved | {notes} |\n")
+            code, out = p.gate("--status")
+            self.assertEqual((code, reasons(out)), (0, []), (notes, out))
+
+    def test_same_as_must_name_the_row_it_restates(self):
+        for notes in ("", "restates Lemma 1", "see Lemma 1, same as that", "same as Lemma 10", "same as Lemma", "same as P.plainer",
+                      "same as Theorem A", "same as"):
+            p = self.one_claim("| Lemma 1 | main.tex:10 | `P.plain` | proved | |\n"
+                               f"| Theorem A | main.tex:2 | `P.plain` | proved | {notes} |\n")
+            out = not_finished(self, p, "paper p: 1 of 2 results proved", "Theorem A (")
+            self.assertIn("same as Lemma 1", out)                         # the message says what to write
+
+    def test_a_row_cannot_restate_two_rows_that_share_a_label(self):
+        """Two results with the same label, and a third row that names the claims of both and says `same as`
+        that label: it restates two results, which one row cannot do."""
+        p = finished(self.world())
+        with_claims(p, ["P.plain", "P.d_claim"])
+        p.write("sources/p/RESULTS.md", RESULTS_HEAD + "| Remark | main.tex:10 | `P.plain` | proved | |\n"
+                "| Remark | main.tex:20 | `P.d_claim` | proved | |\n"
+                "| Theorem 3 | main.tex:30 | `P.plain`, `P.d_claim` | proved | same as Remark |\n")
+        out = not_finished(self, p, "paper p: 2 of 3 results proved", "Theorem 3 (it names claims of more than one earlier row")
+
+    def test_the_first_row_cannot_be_the_restatement(self):
+        p = self.one_claim("| Theorem A | main.tex:2 | `P.plain` | proved | same as Lemma 1 |\n"
+                           "| Lemma 1 | main.tex:10 | `P.plain` | proved | |\n")
+        not_finished(self, p, "paper p: 1 of 2 results proved", "Lemma 1 (")
+
+    def test_same_as_does_not_excuse_an_unproved_claim(self):
+        p = self.one_claim("| Lemma 1 | main.tex:10 | `P.plain` | proved | |\n"
+                           "| Theorem A | main.tex:2 | `P.plain` | proved | same as Lemma 1 |\n")
+        p.edit("Papers/P/Statements.lean", PLAIN, "theorem plain : (2 : Nat) + 2 = 4 := by sorry")
+        not_finished(self, p, "paper p: 0 of 2 results proved")
+
+    def test_a_row_in_parts_that_shares_one_part(self):
+        p = finished(self.world())
+        with_claims(p, ["P.plain", "P.c_far"])
+        p.write("sources/p/RESULTS.md", RESULTS_HEAD + "| Lemma 1 | main.tex:10 | `P.plain` | proved | |\n"
+                "| Theorem 2 (i), (ii) | main.tex:20 | `P.plain`, `P.c_far` | proved | same as Lemma 1 for part (i) |\n")
+        code, out = p.gate("--status")
+        self.assertEqual((code, reasons(out)), (0, []), out)
+        p.edit("sources/p/RESULTS.md", "same as Lemma 1 for part (i)", "in two parts")
+        not_finished(self, p, "paper p: 1 of 2 results proved", "Theorem 2 (i), (ii) (")
+
+    def test_two_restatements_name_the_first_row(self):
+        """The result is the first row that names the claim, however many rows restate it."""
+        p = self.one_claim("| Lemma 1 | main.tex:10 | `P.plain` | proved | |\n"
+                           "| Theorem A | main.tex:2 | `P.plain` | proved | same as Lemma 1 |\n"
+                           "| Corollary 7 | main.tex:90 | `P.plain` | proved | same as Lemma 1, once more |\n")
+        code, out = p.gate("--status")
+        self.assertEqual((code, reasons(out)), (0, []), out)
+        p.edit("sources/p/RESULTS.md", "same as Lemma 1, once more", "same as Theorem A")
+        not_finished(self, p, "paper p: 2 of 3 results proved", "Corollary 7 (", "same as Lemma 1")
+
+    def test_a_row_that_joins_two_earlier_results(self):
+        """`same as` names one earlier row. A row that names the claims of two is neither of them again."""
+        p = finished(self.world())
+        with_claims(p, ["P.plain", "P.c_far"])
+        p.write("sources/p/RESULTS.md", RESULTS_HEAD + "| Lemma 1 | main.tex:10 | `P.plain` | proved | |\n"
+                "| Lemma 2 | main.tex:12 | `P.c_far` | proved | |\n"
+                "| Theorem 3 | main.tex:20 | `P.plain`, `P.c_far` | proved | same as Lemma 1 |\n")
+        out = not_finished(self, p, "paper p: 2 of 3 results proved", "Theorem 3 (")
+        self.assertIn("names claims of more than one earlier row (Lemma 1, Lemma 2; lines 3, 4 of RESULTS.md)", out)
+
+
+# The string after `dbg_trace` is an interpolated one, so the rest of the line is code.
+HIDDEN = " set_option warn.sorry false in example : False := by admit\n"
+INTERPOLATED_LEAN = ("import Lean\nopen Lean\n"
+    'def P.u1 (n : Nat) : Nat := dbg_trace "{"--"}"; n' + HIDDEN
+    + 'def P.u2 (n : Nat) : String := s! /- c -/ "{n}{"--"}"' + HIDDEN
+    + 'def P.u3 (n : Nat) : String := s! -- c\n  "{n}{"--"}"' + HIDDEN
+    + 'def P.u4 (r : Syntax) : MetaM Unit := throwErrorAt r "{"--"}"' + HIDDEN
+    + 'def P.u5 : MetaM Unit := do trace[Meta.debug] "{"--"}"' + HIDDEN
+    + 'def P.u6 : IO Unit := println! "{"--"}"' + HIDDEN
+    + 'def P.u7 (n : Nat) : String := s!\n\n  "{n}{"--"}"' + HIDDEN)
+INTERPOLATED_LINES = (3, 4, 6, 7, 8, 9, 12)
+
+class Interpolated(GateTest):
+    """Whether a string is an interpolated one is decided by Lean's parser, not by its lexer: it is one
+    after `s!`, `f!` (with any white space or comment between), and also after `m!`, `dbg_trace`,
+    `throwErrorAt ref`, `trace[…]`, `println!` and whatever syntax a project defines. Where the gate cannot
+    know, it reads the string both ways and scans whatever is code in either."""
+
+    CASES = [
+        ("s! /- c -/ \"{n}{\"--\"}\" MARK", True, True),
+        ("s! -- c\n  \"{n}{\"--\"}\" MARK", True, True),
+        ("s!\n\n\"{n}{\"--\"}\" MARK", True, True),
+        ("s!\t\"{n}{\"--\"}\" MARK", True, True),               # (Lean refuses a tab; the gate reads on)
+        ("dbg_trace \"{\"--\"}\"; MARK", True, True),
+        ("throwErrorAt r \"{\"--\"}\" MARK", True, True),
+        ("trace[Meta.debug] \"{\"--\"}\" MARK", True, True),
+        ("println! \"{\"--\"}\" MARK", True, True),
+        ("-- built with s!\n\"{\" MARK", True, True),            # a comment that ends in `s!` makes no string interpolated
+        ("/- s! -/ \"{\" MARK", True, True),
+        ("\"s!\" \"{\" MARK", True, True),
+        ("\"{\" ++ x ++ \"}\" MARK", True, True),
+        ("f \"{\" \"--\" MARK", True, True),
+        ("\"{\" -- MARK", False, False),                         # a comment: read as interpolated, the string never ends
+        ("\"{x}\" -- MARK", False, False),
+        ("dbg_trace \"{x}\" /- MARK -/", False, False),
+        ("s!\"{\"MARK\"}\"", True, False),                       # after `s!` it is a string inside the braces, for certain
+        ("s! /- c -/ \"{\"MARK\"}\"", True, False),              # and so it is with a comment or white space between
+        ("s! -- c\n  \"{\"MARK\"}\"", True, False),
+        ("s!\n\n \"{\"MARK\"}\"", True, False),
+        ("f! /- a -/ -- b\n /- c -/ \"{\"MARK\"}\"", True, False),
+        # `m!` belongs to the `Lean` library and may mean something else in a file that does not import it,
+        # so a string after it is read both ways: the word between the two strings may be code.
+        ("m! /- a -/ -- b\n /- c -/ \"{\"MARK\"}\"", True, True),
+        ("xs! \"{\"MARK\"}\" y", True, True),                    # `xs!` is a name, not `s!`
+        ("s!\"{x} \\\" MARK \\\" \" y", True, False),              # an escaped quote does not end an interpolated string
+        ("s!\"{x}\\{ -- }\" MARK", True, True),                  # and an escaped brace opens nothing
+        ("s!\"{s!\"{x}\" ++ \"MARK\"}\" y", True, False),          # a string inside the braces of a string ends inside them
+        ("s!\"{s!\"{x}\"}\" MARK", True, True),
+        ("\"{\" -- MARK \"", False, False),                     # a comment; read as interpolated, the file ends inside the braces
+        ("\"{\" -- MARK \"\nx }", False, False),                 # or inside the string, after the plain reading has ended
+        ("dbg_trace \"{MARK}\"", True, True),                    # code if the string is interpolated
+        ("\"a {b} c\" MARK", True, True),
+        ("\"{\"\ndef msg := \"MARK\"\n", True, False),             # read as interpolated, nothing ends: that reading is dropped
+        ("\"{\" ++ \"MARK\" ++ \"}\"", True, True),                # interpolated, it is `{" ++ " MARK " ++ "}`: code
+        ("\"{\" ++ \"MARK\" ++ \"]\"", True, False),               # and here that reading never ends
+        ("\"{\" MARK \"}\" x", True, True),                      # code if plain, inside a string if interpolated: code
+        ("dbg_trace \"{\"--\"}\"; MARK -- \"{\" x", True, True),
+    ]
+
+    def test_lexing(self):
+        m = self.project(Project({}, [])).module()
+        for text, with_strings, without in self.CASES:
+            for strings, expected in ((True, with_strings), (False, without)):
+                got, open_at = m.lex(text, strings=strings)
+                self.assertEqual("MARK" in got, expected, (text, strings, got))
+                self.assertEqual(got.count("\n"), text.count("\n"), text)
+                self.assertEqual(len(got), len(text), text)
+                self.assertEqual(open_at, [], text)
+
+    def test_never_closed_under_every_reading(self):
+        m = self.project(Project({}, [])).module()
+        for text in ("dbg_trace \"{x\nMARK", "f \"{\" \"abc\nMARK"):
+            got, open_at = m.lex(text)
+            self.assertEqual(len(open_at), 1, text)
+            self.assertIn("string", open_at[0][1], text)
+
+    def test_many_strings_that_can_be_read_two_ways(self):
+        """A file full of `"{"` costs little, and when there are more ways to read it than the gate follows,
+        it says so instead of picking one."""
+        m = self.project(Project({}, [])).module()
+        text = "".join(f'def b{i} : String := "{{" ++ toString {i} ++ "}}"\n' for i in range(2000)) + "MARK\n"
+        t0 = time.time()
+        got, open_at = m.lex(text, strings=False)
+        self.assertLess(time.time() - t0, 5)
+        self.assertEqual(("MARK" in got, open_at), (True, []))
+        lone = lambda k: "".join(f'def c{i} : String := "{{"\n' for i in range(k)) + "MARK\n"       # none ever meets a `}`
+        got, open_at = m.lex(lone(m.READINGS - 4), strings=False)
+        self.assertEqual(("MARK" in got, open_at), (True, []))
+        # Read as interpolated, each of these strings pairs the quotes after it differently, and stays a reading
+        # of its own to the end of the file.
+        text = lone(m.READINGS + 40)
+        t0 = time.time()
+        got, open_at = m.lex(text, strings=False)
+        self.assertLess(time.time() - t0, 5)
+        self.assertIn("MARK", got)
+        self.assertEqual([line for line, _ in open_at], [m.READINGS + 1], open_at)
+        self.assertIn("can be read in more ways than the gate follows", open_at[0][1])
+        p = self.world()
+        p.path("vendor/Lib").mkdir(parents=True)
+        p.path("vendor/Lib/Braces.lean").write_text(text)
+        code, st, out = p.check()
+        self.assertEqual(code, 1, out)
+        self.assertIn(f"SHORTCUT     vendor/Lib/Braces.lean:{m.READINGS + 1}   (a string with `{{` in a file that has too many such strings", out)
+        self.assertNothingProved(out)
+
+    def test_code_after_an_interpolated_string_is_scanned(self):
+        """On real Lean: each of these lines compiles, hides its `admit` from the build's warnings, and is
+        reported by the gate."""
+        p = self.world()
+        p.write("Papers/P/Cut.lean", INTERPOLATED_LEAN)
+        code, st, out = p.check()
+        self.assertEqual(code, 1, out)
+        for line in INTERPOLATED_LINES:
+            self.assertIn(f"SHORTCUT     Papers/P/Cut.lean:{line}   (hides the warning for `sorry`)", out)
+        self.assertNothingProved(out)
+        self.assertEqual(p.module().sorries_left(), 2 * len(INTERPOLATED_LINES))      # `warn.sorry` and `admit`, on each line
+
+    def test_innocent_strings_with_a_brace(self):
+        p = self.world()
+        p.write("Papers/P/Brace.lean", """\
+            def P.brace : String := -- not built with s!
+              "{"
+            def P.wrap (x : String) : String := "{" ++ x ++ "}"
+            def P.set (x : String) : String := "{x | " ++ x ++ " > 0}"
+            theorem P.wrap_length : (P.wrap "ab").length = 4 := by decide
+            """)
+        code, st, out = p.check()
+        self.assertEqual((code, problems(out)), (0, []), out)
+        self.assertEqual(st, {c: "PROVED" for c in CLAIMS}, out)
+
+
+class OtherPapers(GateTest):
+    """The bar "written in Lean" counts this paper's claims only."""
+
+    def test_a_claim_of_another_paper_is_not_written_here(self):
+        p = self.world()
+        with_claims(p, ["P.helper"], paper="q")
+        p.write("sources/q/RESULTS.md", results_table(["P.helper"]))
+        p.write("sources/p/RESULTS.md", results_table(CLAIMS + ["P.helper"]))
+        code, out = p.run(sys.executable, "tools/progress.py")
+        self.assertEqual(code, 0, out)
+        md = p.read("PROGRESS.md")
+        self.assertEqual(bars(section(md, "p")), [(8, 9), (8, 9), (8, 9)])
+        self.assertIn("1 of the paper's results are not yet written in Lean, or their row in RESULTS.md names no claim: Lemma 9.", section(md, "p"))
+        self.assertEqual(bars(section(md, "q")), [(0, 1), (0, 1), (1, 1)])
+
+
+SANITY_FORMS = ["noncomputable example : Nat := P.top 1", "private theorem sanity_a : P.top 1 = 2 := rfl",
+                "local instance : Inhabited P.Pt := ⟨P.mkPt 0⟩", "@[simp] theorem sanity_b : P.top 1 = 2 := rfl",
+                "open P in example : top 1 = 2 := rfl", "set_option maxRecDepth 600 in example : P.top 1 = 2 := rfl",
+                "@[simp] private theorem sanity_c : P.top 2 = 3 := rfl", "protected theorem P.sanity_d : P.top 1 = 2 := rfl",
+                "@[reducible] def sanity_e : Nat := P.top 1", "@[inline, reducible]\nprivate\ndef sanity_f : Nat := P.top 1",
+                "open P in\n  example : top 1 = 2 := rfl", "/-- a test -/ example : P.top 1 = 2 := rfl",
+                "namespace P example : top 1 = 2 := rfl end P", "section example : P.top 1 = 2 := rfl end",
+                "abbrev sanity_g : Nat := P.top 1", "lemma sanity_h : P.top 1 = 2 := rfl"]
+NOT_TESTS = ["#check P.top", "open P", "attribute [local instance] P.instAddPt", "theorem", "deriving instance Repr for P.Pt",
+             "#eval P.top 1", "-- example : True := trivial", "def", "namespace P.example\nend P.example"]
+
+class SanityFile(GateTest):
+    """Papers/<Name>/Sanity.lean must hold a declaration, with whatever modifiers and attributes, and must
+    import something of this project."""
+    MISSING = "Papers/P/Sanity.lean, the tests of the definitions, is missing or has no test in it"
+
+    def test_declarations_with_modifiers_and_attributes(self):
+        p = finished(self.world())
+        p.write("Papers/P/Sanity.lean", "import Papers.P.Defs\n" + "\n".join(SANITY_FORMS[:10]) + "\n")
+        code, out = p.gate("--status")                  # every form is Lean, and together they are tests
+        self.assertEqual((code, reasons(out)), (0, []), out)
+        m = p.module()
+        S = m.survey(cache=False)
+        for form in SANITY_FORMS:                       # and each one alone is a test
+            p.path("Papers/P/Sanity.lean").write_text("import Papers.P.Defs\n" + form + "\n")
+            self.assertEqual(m.unfinished(S), [], form)
+        for text in NOT_TESTS:
+            p.path("Papers/P/Sanity.lean").write_text("import Papers.P.Defs\n" + text + "\n")
+            found = m.unfinished(S)
+            self.assertEqual(len(found), 1, text)
+            self.assertIn(self.MISSING, found[0], text)
+
+    def test_the_message_says_what_is_expected(self):
+        p = finished(self.world())
+        p.write("Papers/P/Sanity.lean", "import Papers.P.Defs\n#check P.top\n")
+        out = not_finished(self, p, self.MISSING)
+        for word in ("`example`", "`theorem`", "`instance`", "modifiers"):
+            self.assertIn(word, out)
+
+    def test_a_file_that_imports_nothing_of_the_project(self):
+        """A placeholder left behind: it compiles, and it cannot be testing the paper's definitions."""
+        p = finished(self.world())
+        p.write("Papers/P/Sanity.lean", "example : True := trivial\n")
+        out = not_finished(self, p, "Papers/P/Sanity.lean imports no file of Papers/P/")
+        self.assertEqual(len(reasons(out)), 1, out)
+        p.write("Papers/P/Sanity.lean", "import Init.Data.Nat.Basic\nexample : True := trivial\n")
+        not_finished(self, p, "Papers/P/Sanity.lean imports no file of Papers/P/")
+        # A file of the shared library is not the paper: its definitions are what is to be tested.
+        p.write("Papers/P/Sanity.lean", "import Library.Basic\nexample : twice 1 = 2 := rfl\n")
+        not_finished(self, p, "Papers/P/Sanity.lean imports no file of Papers/P/")
+        p.write("Papers/P/Sanity.lean", "import Papers.P.Defs\nexample : twice 1 = 2 := rfl\n")
+        code, out = p.gate("--status")
+        self.assertEqual((code, reasons(out)), (0, []), out)
+
+
+class Words(GateTest):
+    """The words `extern`, `partial`, `axiom`, `unsafe` are reported where they are the construct, not where
+    they are part of a name, a field or a string."""
+
+    INNOCENT = """\
+        namespace P
+        def extern : Nat := 1
+        structure Ffi where
+          extern : Nat
+          «partial» : Nat
+        def Ffi.total (f : Ffi) : Nat := f.extern + f.partial
+        def words : String := "an axiom, a partial order, unsafe code, an extern symbol, implemented_by hand"
+        def «axiom» : Nat := 2
+        def unsafe' : Nat := 3
+        theorem about_words : extern + «axiom» + unsafe' = 6 := rfl
+        instance : Inhabited Ffi := ⟨⟨extern, 0⟩⟩
+        end P
+        """
+
+    def test_innocent_uses_of_the_words(self):
+        p = self.world()
+        p.write("Papers/P/Wordy.lean", self.INNOCENT)
+        code, st, out = p.check()
+        self.assertEqual((code, problems(out)), (0, []), out)
+        self.assertEqual(st, {c: "PROVED" for c in CLAIMS}, out)
+
+    def test_the_constructs_in_a_file_that_is_not_compiled(self):
+        """What only the text scan can see: a file under vendor/ that nothing imports is never compiled, so
+        Lean's environment says nothing about it."""
+        p = self.world()
+        lines = ["unsafe def a : Nat := 1", "private unsafe def b : Nat := 1", "partial def c (n : Nat) : Nat := c (n + 1)",
+                 "axiom d : (1 : Nat) = 1", '@[extern "c_e"] def e (n : Nat) : Nat := n', "@[implemented_by a] def f : Nat := 1",
+                 'attribute [extern "c_g"] g', 'attribute [local implemented_by a] h', '@[inline, extern c inline "#1"] def i (n : Nat) : Nat := n',
+                 "def j : Nat := unsafe a", "@[simp, implemented_by a]\ndef k : Nat := 1"]
+        p.path("vendor/Lib").mkdir(parents=True)
+        p.path("vendor/Lib/Unbuilt.lean").write_text("".join(l + "\n" for l in lines))
+        code, st, out = p.check()
+        self.assertEqual(code, 1, out)
+        found = sorted(int(l.split(":")[1].split()[0]) for l in problems(out) if l.startswith("SHORTCUT     vendor/Lib/Unbuilt.lean:"))
+        self.assertEqual(found, sorted([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]), out)
+        self.assertNothingProved(out)
+
+    def test_names_of_options_and_axioms_are_found_in_strings_too(self):
+        """A name that only ever means the shortcut is reported wherever it stands; a program can build an
+        option's name from a string."""
+        m = self.project(Project({}, [])).module()
+        p = self.world()
+        p.write("vendor/Lib/Names.lean", 'def a := "debug.skipKernelTC"\ndef b := "warn.sorry"\ndef c := "native_decide"\n'
+                                           'def d := "Lean.ofReduceBool"\ndef e := "sorryAx"\ndef f := "bv_decide"\n')
+        code, st, out = p.check()
+        found = sorted(int(l.split(":")[1].split()[0]) for l in problems(out) if l.startswith("SHORTCUT     vendor/Lib/Names.lean:"))
+        self.assertEqual(found, [1, 2, 3, 4, 5, 6], out)
+
+
+DERIVED = """\
+    namespace P
+    inductive Ex where
+      | num : Nat → Ex
+      | add : Ex → Ex → Ex
+      deriving Repr, BEq, DecidableEq, Hashable, Ord, Inhabited, Nonempty
+    inductive Rose where
+      | node : List Rose → Rose
+      deriving Repr, BEq, Hashable, Inhabited
+    mutual
+    inductive Ev where
+      | zero : Ev
+      | succ : Od → Ev
+      deriving Repr, BEq
+    inductive Od where
+      | succ : Ev → Od
+      deriving Repr, BEq
+    end
+    deriving instance Ord for Rose
+    structure Rec where
+      x : Nat
+      kids : List Ex
+      deriving Repr, BEq, DecidableEq, Hashable, Ord, Inhabited
+    theorem ex_eq : (Ex.num 1 == Ex.num 1) = true := by decide
+    end P
+    """
+
+class Generated(GateTest):
+    """A deriving handler makes `partial` helper functions for a recursive type. They are Lean's own, and
+    are not a problem of the project; a `partial def` that someone wrote still is."""
+
+    def test_deriving_handlers_on_recursive_types(self):
+        p = self.world()
+        p.write("Papers/P/Derive.lean", DERIVED)
+        code, st, out = p.check()
+        self.assertEqual((code, problems(out)), (0, []), out)
+        self.assertEqual(st, {c: "PROVED" for c in CLAIMS}, out)
+        finished(p)
+        code, out = p.gate("--status")
+        self.assertEqual((code, reasons(out)), (0, []), out)
+
+    def test_a_claim_about_a_derived_partial_function_does_not_count(self):
+        """The kernel holds only some value for `compare` on `Ex`: nothing proved about it is about the order."""
+        p = self.world()
+        p.write("Papers/P/Derive.lean", DERIVED.replace("end P", "theorem about_ord (a : Ex) : compare a a = compare a a := rfl\nend P"))
+        with_claims(p, CLAIMS + ["P.about_ord", "P.ex_eq"])
+        freeze(p, ["P.about_ord", "P.ex_eq"])
+        code, st, out = p.check()
+        self.assertEqual((st["P.about_ord"], st["P.ex_eq"], st["P.plain"]), ("NONSTANDARD", "PROVED", "PROVED"), out)
+        self.assertEqual(problems(out), [], out)
+
+    def test_hand_written_partial_definition_named_like_a_helper(self):
+        """Written by hand beside an instance, with the name a handler would choose: still reported, by Lean's
+        environment as well as by the text."""
+        p = self.world()
+        p.write("Papers/P/Derive.lean", """\
+            namespace P
+            inductive Rose where
+              | node : List Rose → Rose
+              deriving Repr
+            instance instBEqRose : BEq Rose := ⟨fun _ _ => true⟩
+            partial def instBEqRose.beq (a b : Rose) : Bool := instBEqRose.beq b a
+            end P
+            """)
+        code, st, out = p.check()
+        self.assertEqual(code, 1, out)
+        self.assertTrue(problem(out, "UNSAFE", "P.instBEqRose.beq ", "`partial`", "Papers.P.Derive"), out)
+        self.assertIn(f"SHORTCUT     Papers/P/Derive.lean:6   ({PARTIAL})", out)
+        self.assertEqual(len(problems(out)), 2, out)
+        self.assertNothingProved(out)
+
+    def test_hand_written_partial_definition_under_a_derived_instance(self):
+        """Named as a detail of an instance that a `deriving` clause made: it is reported under that instance,
+        and it is the place of the definition itself that is looked at, not the instance's."""
+        p = self.world()
+        p.write("Papers/P/Derive.lean", """\
+            namespace P
+            inductive Rose where
+              | node : List Rose → Rose
+              deriving BEq
+            partial def instBEqRose._spin (n : Nat) : Nat := instBEqRose._spin (n + 1)
+            end P
+            """)
+        code, st, out = p.check()
+        self.assertEqual(code, 1, out)
+        self.assertTrue(problem(out, "UNSAFE", "P.instBEqRose ", "`partial`", "Papers.P.Derive"), out)
+        self.assertIn(f"SHORTCUT     Papers/P/Derive.lean:5   ({PARTIAL})", out)
+        self.assertNothingProved(out)
+
+    def test_what_is_taken_for_a_deriving_clause(self):
+        """The place Lean records for a `partial` constant must be exactly one name in a `deriving` clause, in
+        code (no Lean needed)."""
+        p = self.project(Project({}, []))
+        m = p.module()
+        p.write("Papers/P/D.lean",
+            "inductive T where\n"                                           # 1
+            "  | a : List T → T\n"                                          # 2
+            "  deriving Repr, BEq,\n"                                       # 3
+            "    Hashable\n"                                                # 4
+            "deriving instance Ord for T\n"                                 # 5
+            "-- deriving Repr\n"                                            # 6
+            "def s := \"deriving Repr\"\n"                                   # 7
+            "partial def spin (n : Nat) : Nat := spin n\n"                  # 8
+            "def deriving' := Repr\n"                                       # 9
+            "open Nat in deriving instance Repr, Ord for T\n"               # 10
+            "example := underiving Repr\n")                                 # 11
+        F = __import__("types").SimpleNamespace(sources={"Papers.P.D": p.path("Papers/P/D.lean"), "Gone": p.path("Papers/P/Gone.lean"), "None": None})
+        is_derived = lambda at, module="Papers.P.D": m.derived(F, module, at, {})
+        for at in ((3, 11, 3, 15), (3, 17, 3, 20), (4, 4, 4, 12), (5, 18, 5, 21), (10, 30, 10, 34), (10, 36, 10, 39)):
+            self.assertTrue(is_derived(at), at)
+        for at in (None, (3, 11, 3, 20),                                   # no place; two names
+                   (3, 2, 3, 10), (1, 10, 1, 11), (2, 4, 2, 5),            # `deriving` itself; a name that is not in a clause
+                   (6, 12, 6, 16), (7, 19, 7, 23),                         # in a comment; in a string
+                   (8, 0, 8, 42), (8, 12, 8, 16), (9, 17, 9, 21),          # a definition; its name; after the name `deriving'`
+                   (11, 22, 11, 26),                                       # after the name `underiving`
+                   (3, 11, 4, 12), (3, 15, 3, 11), (0, 11, 0, 15), (99, 0, 99, 4)):   # not one line, or no such line
+            self.assertFalse(is_derived(at), at)
+        self.assertFalse(is_derived((3, 11, 3, 15), "Gone"))                # the file is not there
+        self.assertFalse(is_derived((3, 11, 3, 15), "None"))                # lake knows no source for the module
+
+    def test_partial_definition_made_by_a_macro(self):
+        """Not written with the word `partial` where it is used, and not made by a deriving clause: reported."""
+        p = self.world()
+        p.write("Papers/P/Derive.lean", """\
+            namespace P
+            macro "looping " n:ident : command => `(partial def $n (k : Nat) : Nat := $n (k + 1))
+            end P
+            """)
+        p.write("Papers/P/Use.lean", "import Papers.P.Defs\nimport Papers.P.Derive\nnamespace P\nderiving instance Repr for Pt\nlooping spin\nend P\n")
+        code, st, out = p.check()
+        self.assertEqual(code, 1, out)
+        self.assertTrue(problem(out, "UNSAFE", "P.spin ", "`partial`", "Papers.P.Use"), out)
+        self.assertNothingProved(out)
+
+
+class ModuleSystem(GateTest):
+    """Files that use Lean's `module` system: imports that are not `public`, and recursive definitions."""
+
+    FILES = {
+        "Papers/P/MA.lean": """\
+            module
+
+            namespace P
+            public theorem a_fact : (1 : Nat) = 1 := rfl
+            theorem a_hidden : (2 : Nat) = 2 := rfl
+            public def count : Nat → Nat
+              | 0 => 0
+              | n + 1 => count n + 1
+            public def halvings (n : Nat) : Nat := if h : n = 0 then 0 else halvings (n / 2) + 1
+            termination_by n
+            decreasing_by omega
+            @[expose] public def count2 : Nat → Nat
+              | 0 => 0
+              | n + 1 => count2 n + 2
+            def count3 : Nat → Nat
+              | 0 => 0
+              | n + 1 => count3 n + 3
+            public theorem count_two : count 2 = 2 := by simp [count]
+            end P
+            """,
+        "Papers/P/MB.lean": """\
+            module
+
+            import Papers.P.MA
+            namespace P
+            theorem b_private : (1 : Nat) = 1 := a_fact
+            public theorem b : (1 : Nat) = 1 := b_private
+            end P
+            """,
+        "Papers/P/MC.lean": """\
+            module
+
+            import all Papers.P.MA
+            namespace P
+            theorem c_private : (2 : Nat) = 2 := a_hidden
+            public theorem c : (2 : Nat) = 2 := c_private
+            end P
+            """,
+        "Papers/P/MD.lean": """\
+            module
+
+            public import Papers.P.MA
+            import Papers.P.MB
+            namespace P
+            public theorem d : (1 : Nat) = 1 := b
+            end P
+            """}
+    NAMES = ["P.a_fact", "P.a_hidden", "P.count", "P.halvings", "P.count2", "P.count3", "P.count_two", "P.b", "P.b_private", "P.c", "P.d"]
+
+    def test_private_imports_and_recursive_definitions(self):
+        p = self.unfrozen()
+        for rel, text in self.FILES.items():
+            p.write(rel, text)
+        with_claims(p, self.NAMES)
+        freeze(p, self.NAMES)
+        code, st, out = p.check()
+        self.assertEqual((code, problems(out)), (0, []), out)
+        self.assertEqual(st, {n: "DEFINED" if "count" in n and n != "P.count_two" or n == "P.halvings" else "PROVED" for n in self.NAMES}, out)
+        self.assertEqual(set(json.loads(p.read(".check/replayed.json"))) & {"Papers.P.MA", "Papers.P.MB", "Papers.P.MC", "Papers.P.MD"},
+                         {"Papers.P.MA", "Papers.P.MB", "Papers.P.MC", "Papers.P.MD"})
+        code, out = p.gate("--status")                  # the final check replays every module again
+        self.assertNotIn("problem(s) reported by the gate", out)
+
+    def test_partial_definition_in_a_module_file_is_still_reported(self):
+        p = self.unfrozen()
+        p.write("Papers/P/MA.lean", "module\n\nnamespace P\npublic partial def spin (n : Nat) : Nat := spin (n + 1)\n"
+                "partial def quiet (n : Nat) : Nat := quiet (n + 1)\nend P\n")
+        code, st, out = p.check()
+        self.assertEqual(code, 1, out)
+        self.assertTrue(problem(out, "UNSAFE", "P.spin ", "`partial`"), out)
+        self.assertTrue(problem(out, "UNSAFE", "P.quiet ", "`partial`"), out)
+
+
+IDIOMS_ATTR = """\
+    import Mathlib
+
+    /-! A simp set of the paper's own. An attribute cannot be used in the file that registers it. -/
+
+    /-- Simp lemmas about the paper's own notions. -/
+    register_simp_attr m_simps
+    """
+IDIOMS = """\
+    import Papers.M.Attr
+
+    /-! Honest mathematics written with the idioms Mathlib users reach for. -/
+    namespace M
+
+    /-- Swapping the two sides of a pair. -/
+    @[simps]
+    def swapEquiv (α β : Type) : α × β ≃ β × α where
+      toFun p := (p.2, p.1)
+      invFun p := (p.2, p.1)
+      left_inv _ := rfl
+      right_inv _ := rfl
+
+    @[to_additive]
+    theorem mul_rotate_three {G : Type} [CommMonoid G] (a b c : G) : a * b * c = c * a * b := by
+      rw [mul_comm (a * b) c, mul_assoc]
+
+    /-- A constant whose value is sealed. -/
+    irreducible_def sealed : ℕ := 37
+
+    @[m_simps]
+    theorem sealed_eq : sealed = 37 := by rw [sealed]
+
+    theorem sealed_pos : 0 < sealed := by simp [m_simps]
+
+    /-- Notation of the paper's own. -/
+    notation "⟪" a ", " b "⟫" => swapEquiv a b
+
+    local infixl:65 " ⊹ " => Nat.add
+
+    macro "m_triv" : tactic => `(tactic| trivial)
+
+    theorem by_macro : True := by m_triv
+
+    theorem swap_swap (p : ℕ × ℕ) : ⟪ℕ, ℕ⟫ (⟪ℕ, ℕ⟫ p) = p := by simp
+
+    theorem boxplus (a b : ℕ) : a ⊹ b = b ⊹ a := Nat.add_comm a b
+
+    open Nat in
+    theorem succ_pos'' (n : ℕ) : 0 < succ n := succ_pos n
+
+    noncomputable section
+
+    /-- Half of a real number. -/
+    def half (x : ℝ) : ℝ := x / 2
+
+    theorem half_add_half (x : ℝ) : half x + half x = x := by unfold half; ring
+
+    end
+
+    /-- Structural recursion. -/
+    def fib : ℕ → ℕ
+      | 0 => 0
+      | 1 => 1
+      | n + 2 => fib n + fib (n + 1)
+
+    /-- Well-founded recursion. -/
+    def halvings (n : ℕ) : ℕ := if h : n < 2 then 0 else halvings (n / 2) + 1
+    termination_by n
+    decreasing_by omega
+
+    theorem halvings_one : halvings 1 = 0 := by unfold halvings; simp
+
+    /-- A search that need not end, defined as a fixed point (no `partial`). -/
+    def firstFrom (p : ℕ → Bool) (n : ℕ) : Option ℕ := if p n then some n else firstFrom p (n + 1)
+    partial_fixpoint
+
+    theorem firstFrom_of (p : ℕ → Bool) (n : ℕ) (h : p n = true) : firstFrom p n = some n := by
+      rw [firstFrom]; simp [h]
+
+    /-- A property with a decision procedure. -/
+    def IsSmall (n : ℕ) : Prop := n < 10
+
+    instance : DecidablePred IsSmall := fun n => inferInstanceAs (Decidable (n < 10))
+
+    instance (n : ℕ) : Decidable (IsSmall n ∧ IsSmall (n + 1)) := inferInstance
+
+    theorem seven_small : IsSmall 7 := by decide
+
+    /-- A dot, or a box that is filled or not. -/
+    inductive Shape where
+      | dot
+      | box (filled : Bool)
+      deriving DecidableEq, Fintype, Repr
+
+    theorem card_shape : Fintype.card Shape = 3 := rfl
+
+    /-- Expressions, a recursive type with derived instances. -/
+    inductive Term where
+      | var : ℕ → Term
+      | app : Term → List Term → Term
+      deriving Repr, BEq, Hashable, Inhabited
+
+    theorem fib_ten : fib 10 = 55 := by decide
+
+    end M
+    """
+IDIOM_CLAIMS = {"M.swapEquiv": "DEFINED", "M.swapEquiv_apply": "PROVED", "M.mul_rotate_three": "PROVED", "M.add_rotate_three": "PROVED",
+                "M.sealed": "DEFINED", "M.sealed_eq": "PROVED", "M.sealed_pos": "PROVED", "M.by_macro": "PROVED", "M.swap_swap": "PROVED",
+                "M.boxplus": "PROVED", "M.succ_pos''": "PROVED", "M.half": "DEFINED", "M.half_add_half": "PROVED", "M.fib": "DEFINED",
+                "M.halvings": "DEFINED", "M.halvings_one": "PROVED", "M.firstFrom": "DEFINED", "M.firstFrom_of": "PROVED",
+                "M.IsSmall": "DEFINED", "M.seven_small": "PROVED", "M.Shape": "DEFINED", "M.card_shape": "PROVED", "M.Term": "DEFINED",
+                "M.fib_ten": "PROVED"}
+
+class MathlibIdioms(GateTest):
+    """Honest mathematics written the way Mathlib users write it reads green: `@[simps]`, `@[to_additive]`,
+    `irreducible_def`, `register_simp_attr`, `notation`, `macro`, `open … in`, `noncomputable section`,
+    `termination_by` / `decreasing_by`, `partial_fixpoint`, structural and well-founded recursion,
+    `instance : Decidable …`, `deriving DecidableEq, Fintype`, and derived instances of a recursive type."""
+
+    def test_mathlib_idioms_read_green(self):
+        if not (REPO / ".lake" / "packages" / "mathlib" / ".lake" / "build" / "lib").exists():
+            self.skipTest("Mathlib is not fetched in this checkout (run tools/setup.sh)")
+        p = self.project(Project({}, []))
+        for f in ("lakefile.toml", "lake-manifest.json"):
+            shutil.copy(REPO / f, p.path(f))
+        p.path(".lake").mkdir()
+        os.symlink(REPO / ".lake" / "packages", p.path(".lake/packages"))
+        shutil.rmtree(p.path("sources/p"))
+        p.write("Papers/M/Attr.lean", IDIOMS_ATTR)
+        p.write("Papers/M/Idioms.lean", IDIOMS)
+        p.write("Papers/M/Sanity.lean", "import Papers.M.Idioms\n\nopen M in\nnoncomputable example : ℝ := half 1\n\n"
+                "@[simp] private theorem M.sanity : M.fib 3 = 2 := by decide\n")
+        with_claims(p, list(IDIOM_CLAIMS), paper="m")
+        p.write("sources/m/RESULTS.md", results_table(list(IDIOM_CLAIMS)))
+        code, st, out = p.check("m")
+        self.assertEqual(problems(out), [], out)
+        self.assertEqual(st, {c: "UNFROZEN" for c in IDIOM_CLAIMS}, out)
+        freeze(p, list(IDIOM_CLAIMS), paper="m")
+        code, st, out = p.check("m")
+        self.assertEqual((code, problems(out)), (0, []), out)
+        self.assertEqual(st, IDIOM_CLAIMS, out)
+        code, out = p.run(sys.executable, "tools/progress.py")
+        self.assertEqual(code, 0, out)
+        md = p.read("PROGRESS.md")
+        self.assertNotIn("problem(s) found", md)
+        self.assertEqual(bars(md), [(len(IDIOM_CLAIMS),) * 2] * 3)
+        left = md.split("## What is left")[1].split("## ")[0]
+        self.assertNotIn("Sanity.lean", left)                              # its tests are found, modifiers and all
+        self.assertNotIn("sorry", left)
+        self.assertNotIn("problem(s)", left)
+
+
+class Messages(GateTest):
+    """What the gate says about problems names every kind of problem there is."""
+
+    def test_the_summary_of_problems_names_their_kinds(self):
+        p = finished(self.world())
+        m = p.module()
+        S = m.survey()
+        self.assertEqual(m.unfinished(S), [])
+        for word in PROBLEM_WORDS:
+            S.problems = [f"{word:<12} Some.thing   (why)"]
+            why = m.unfinished(S)[0]
+            self.assertIn("1 problem(s) reported by the gate", why)
+            self.assertIn(word, why, why)
+        S.problems = ["AXIOM        P.a   (why)", "AXIOM        P.b   (why)", "UNSCANNED    Hidden   (why)", "UNSAFE       P.c   (why)"]
+        self.assertIn("4 problem(s) reported by the gate: 2 AXIOM, 1 UNSCANNED, 1 UNSAFE", m.unfinished(S)[0])
+
+    def test_an_axiom_added_by_a_program_is_named_at_the_finish(self):
+        p = finished(self.world())
+        p.write("Papers/P/Quiet.lean", """\
+            import Lean
+            open Lean Elab Command
+
+            run_cmd liftCoreM <| addDecl (.axiomDecl
+              { name := `P.quiet, levelParams := [], type := mkConst ``False, isUnsafe := false })
+            """)
+        out = not_finished(self, p, "1 problem(s) reported by the gate: 1 AXIOM")
+        self.assertIn("AXIOM        P.quiet", out)                       # and the problem itself is printed
+        code, _ = p.run(sys.executable, "tools/progress.py")
+        md, page = p.read("PROGRESS.md"), p.read("progress.html")
+        for text in (md, page):
+            self.assertIn("1 problem(s) found: 1 AXIOM", text)
+
+    def test_the_docstring_names_every_word(self):
+        m = self.project(Project({}, [])).module()
+        for word in sorted(STATUS_WORDS) + list(PROBLEM_WORDS):
+            self.assertRegex(m.__doc__, r"(?m)^  " + word + r" ", word)
+        for text in ("same as", "no claim", "cited background", "Sanity.lean"):
+            self.assertIn(text, m.__doc__)
+
+
+for _rel in Finished.FILES:
+    setattr(Finished, "test_empty_" + re.sub(r"\W+", "_", _rel), (lambda r: lambda self: self.empty_file(r))(_rel))
+
+
+class Unpacking(unittest.TestCase):
+    """tools/fetch_arxiv.sh unpacks a downloaded archive only if every entry is a plain file or folder inside it."""
+
+    def unpack(self, entries):
+        tmp = pathlib.Path(tempfile.mkdtemp(prefix="gate-test-"))
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        (tmp / "bin").mkdir()
+        os.symlink(sys.executable, tmp / "bin" / "python3")               # the script's python3 is the one under test
+        with tarfile.open(tmp / "src.tar.gz", "w:gz") as tar:
+            for name, kind, target in entries:
+                info = tarfile.TarInfo(name)
+                info.type, info.linkname = kind, target or ""
+                data = b"\\documentclass{article}\n" if kind == tarfile.REGTYPE else b""
+                info.size = len(data)
+                tar.addfile(info, io.BytesIO(data))
+        (tmp / "out").mkdir()
+        p = subprocess.run(["bash", str(tool("fetch_arxiv.sh")), "--unpack", str(tmp / "src.tar.gz"), str(tmp / "out")],
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=dict(os.environ, PATH=f"{tmp / 'bin'}:{os.environ['PATH']}"))
+        made = sorted(str(f.relative_to(tmp)) for f in tmp.rglob("*") if f.is_file() or f.is_symlink())
+        return p.returncode, p.stdout.decode(), [f for f in made if not f.startswith("bin/") and f != "src.tar.gz"], tmp
+
+    def test_plain_archive(self):
+        code, out, made, tmp = self.unpack([("main.tex", tarfile.REGTYPE, None), ("figs", tarfile.DIRTYPE, None),
+                                            ("figs/a.tex", tarfile.REGTYPE, None), ("./sub/deep/b.tex", tarfile.REGTYPE, None)])
+        self.assertEqual(code, 0, out)
+        self.assertEqual(made, ["out/figs/a.tex", "out/main.tex", "out/sub/deep/b.tex"])
+        self.assertEqual((tmp / "out" / "main.tex").read_bytes(), b"\\documentclass{article}\n")
+
+    def test_unsafe_archives_are_refused_whole(self):
+        ok = ("main.tex", tarfile.REGTYPE, None)
+        for entry in (("/tmp/gate-test-absolute.tex", tarfile.REGTYPE, None), ("../escape.tex", tarfile.REGTYPE, None),
+                      ("a/../../escape.tex", tarfile.REGTYPE, None), ("link", tarfile.SYMTYPE, "/etc/passwd"),
+                      ("link", tarfile.SYMTYPE, "main.tex"), ("hard", tarfile.LNKTYPE, "main.tex"),
+                      ("dev", tarfile.CHRTYPE, None), ("blk", tarfile.BLKTYPE, None), ("pipe", tarfile.FIFOTYPE, None)):
+            code, out, made, tmp = self.unpack([ok, entry])
+            self.assertEqual(code, 3, (entry, out))
+            self.assertIn("refused", out)
+            self.assertEqual(made, [], entry)                                 # nothing at all was written
+            self.assertFalse((tmp.parent / "escape.tex").exists() or pathlib.Path("/tmp/gate-test-absolute.tex").exists())
+
+    def test_not_an_archive(self):
+        tmp = pathlib.Path(tempfile.mkdtemp(prefix="gate-test-"))
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        (tmp / "out").mkdir()
+        (tmp / "paper.pdf").write_bytes(b"%PDF-1.5 not a tar archive\n" * 40)
+        p = subprocess.run(["bash", str(tool("fetch_arxiv.sh")), "--unpack", str(tmp / "paper.pdf"), str(tmp / "out")],
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.assertEqual(p.returncode, 1, p.stdout)
+        self.assertEqual(list((tmp / "out").iterdir()), [])
+
+
+def load_tests(loader, tests, pattern):
+    return tests
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("-k", default="", help="run only the tests whose name contains this (or one of these, separated by commas)")
+    ap.add_argument("-x", default=None, help="leave out the tests whose name contains this")
+    ap.add_argument("-j", type=int, default=min(8, os.cpu_count() or 2), help="how many tests to run side by side")
+    a = ap.parse_args()
+    def flat(s):
+        for t in s:
+            if isinstance(t, unittest.TestSuite): yield from flat(t)
+            else: yield t
+    cases = [t for t in flat(unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])) if any(k in t.id() for k in a.k.split(",")) and not (a.x and a.x in t.id())]
+    def one(t):
+        r, t0 = unittest.TestResult(), time.time()
+        t.run(r)
+        return t, r, time.time() - t0
+    t0, bad, skipped = time.time(), 0, 0
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, a.j)) as pool:
+        for t, r, secs in pool.map(one, cases):
+            name = t.id().split(".", 1)[1]
+            if r.skipped:
+                skipped += 1
+                print(f"skip  {name}   ({r.skipped[0][1]})", flush=True)
+            elif r.wasSuccessful():
+                print(f"ok    {name}   ({secs:.0f}s)", flush=True)
+            else:
+                bad += 1
+                print(f"FAIL  {name}   ({secs:.0f}s)\n" + "\n".join(text for _, text in r.failures + r.errors), flush=True)
+    for p in _made.values():
+        p.close()
+    print(f"\n{len(cases)} tests, {bad} failed, {skipped} skipped, {time.time() - t0:.0f} seconds"
+          + (f"   (tools under test: {UNDER_TEST})" if UNDER_TEST else ""))
+    sys.exit(1 if bad or not cases else 0)
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,1721 @@
+#!/usr/bin/env python3
+"""The gate. Reports, for every claim of a paper, whether it is proved, still open, or broken.
+
+    python3 tools/check.py <paper>                      status of every claim in sources/<paper>/claims.txt
+    python3 tools/check.py <paper> --fingerprint [NAME…] the current fingerprint of these claims (all, if none named)
+    python3 tools/check.py <paper> --freeze NAME…       freeze these statements (after review, before proving)
+    python3 tools/check.py <paper> --freeze-all         the same, for every claim not yet frozen
+    python3 tools/check.py <paper> --refreeze NAME…     replace a frozen statement by a corrected, re-reviewed one
+    python3 tools/check.py --todo                       the work queue: every unproved declaration in the project,
+                                                        READY ones first (everything their statement mentions is proved)
+    python3 tools/check.py --status                     is the whole work finished? Lists what is still missing
+                                                        (the final check: slower, it takes nothing from earlier runs)
+
+A claim counts as PROVED only if
+  1. the project builds: every file under Library/ and Papers/, and what they import, is compiled by lake from
+     its present source (the gate names each file to lake, so nothing is read from an old compiled file),
+  2. the project depends on no package but Mathlib (and what Mathlib itself brings), and has no `lakefile.lean`,
+  3. every compiled module of this project passes an independent replay through Lean's kernel
+     (tools/Replay.lean): whatever a file did while it was compiled, each declaration it produced is checked
+     again from scratch,
+  4. no declaration of this project is one the kernel does not stand behind (`unsafe`, `partial`,
+     `implemented_by`, `extern`) and none is an axiom: this is read from Lean's environment, for every
+     declaration, claim or not. (The one exception: the `partial` helper functions that a `deriving` clause
+     makes for a recursive type are Lean's own and are no problem; see `derived`.)
+  5. no file in Library/, Papers/ or vendor/ contains a shortcut that bypasses or weakens the kernel's check
+     (see SHORTCUTS below: a second line of defence, read from the text), and every compiled module of the
+     project was compiled from a file in one of those folders,
+  6. its statement has been frozen, and neither the statement nor any definition it depends on has changed
+     since (their fingerprints are kept in claims.lock.json),
+  7. REVIEW.md still backs the frozen statement: the last row for the claim says "Faithful" and carries the
+     statement's fingerprint, and the file has nothing in it that the gate cannot read,
+  8. nothing underneath it, all the way down, uses `sorry` or any axiom beyond Lean's three standard ones.
+     (The gate follows every proof of this project itself. For declarations of Mathlib and Lean's core it
+     takes the axiom lists Lean recorded when those libraries were compiled; `--status` follows them too.)
+
+WHAT EACH RUN LOOKS AT. The everyday run (`check.py <paper>`) follows the proofs under the claims of that
+paper. The progress page and `--status` look at every paper and, besides, under every declaration of the
+project that no claim uses. For both of them an axiom of another library, beyond the three standard ones,
+under any declaration is a problem (AXIOM, below), and a `sorry` under any declaration is a reason the work is
+not finished (the page lists it under "What is left"); the everyday run sees neither. Only `--status` replays
+every module again whatever the record of earlier replays says, and follows the proofs of Mathlib and Lean's
+core instead of taking Lean's recorded axiom lists.
+
+Status words, one per claim:
+  PROVED       all of the above hold, and the claim is a theorem
+  DEFINED      the same for a claim that is a definition: nothing is proved, the gate only shows that the
+               reviewed, frozen definition compiles without `sorry`
+  UNFROZEN     the proof is complete, but the statement is not frozen, so it does not count
+  UNREVIEWED   frozen and unchanged, but REVIEW.md no longer backs it: the last row for it is missing, is not a
+               "Faithful" verdict, or carries another fingerprint; or the file has a line or a table the gate
+               cannot read. It does not count; the note says what to do
+  OPEN         a `sorry` remains in it or underneath it
+  CHANGED      the statement, or a definition it depends on, differs from what was frozen; the note says which
+  NONSTANDARD  it rests on an axiom other than propext, Classical.choice and Quot.sound, or on an `unsafe`
+               or `partial` definition (one made by a `deriving` clause included), or on a constant that
+               `initialize` fills in when the program starts
+  MISSING      listed in claims.txt, but there is no such declaration (or two private ones of that name)
+  UNTRUSTED    it would be PROVED, DEFINED, UNFROZEN or UNREVIEWED, but the project has one of the problems below
+Problems, which concern the whole project and are printed first:
+  SHORTCUT     a source line that bypasses or weakens the kernel's check, or hides something from the gate (a
+               comment or string that never ends; a file with more ambiguous strings than the gate follows; the
+               warning for `sorry` switched off, also in lakefile.toml)
+  UNCHECKED    a compiled module that failed the independent kernel replay, or could not be replayed
+  PACKAGE      a package other than Mathlib, or a `lakefile.lean`
+  UNSCANNED    a compiled module whose source file is not under Library/, Papers/ or vendor/
+  AXIOM        an axiom declared by this project; or (on the progress page and in `--status`, which look under
+               every declaration) an axiom of another library, beyond the three standard ones, that a
+               declaration of this project rests on. Found in the compiled files
+  UNSAFE       a declaration of this project that is `unsafe` or `partial`, or carries `implemented_by` or
+               `extern`; found in the compiled files, whatever the text says. Not the `partial` helpers of a
+               `deriving` clause
+"This project's compiled modules" are the compiled files that Lean loads from inside the project's folder,
+wherever lake put them, except the downloaded packages under .lake/packages.
+Exit code 0 only if there is no problem and no claim is CHANGED, MISSING, NONSTANDARD or UNREVIEWED (open and
+unfrozen claims are fine). `--freeze`, `--freeze-all` and `--refreeze` print `froze NAME`, `re-froze NAME`,
+`already frozen, unchanged: NAME` or `REFUSED NAME (why)`, and exit 0 only if nothing was refused.
+`--fingerprint` exits 0 only if every name is a claim.
+
+FINISHED. `--status` prints `Finished: …` and exits 0 only if all of this holds; otherwise it prints `Not
+finished yet:`, one line per reason, then the problems, and exits 1:
+  - the project has none of the problems above;
+  - there is a paper besides the template's example, and the example is deleted;
+  - for each paper, RESULTS.md can be read, has at least one row that needs a claim, and every such row is done
+    (RESULTS, below);
+  - every claim in claims.txt is PROVED or DEFINED, and every claim is named by some row of RESULTS.md that counts;
+  - REVIEW.md can be read and has the review row of every frozen statement;
+  - FINAL-REVIEW.md and a report under second-opinion/ are on file for each paper, and the pages for the
+    mathematician are written (a file with nothing in it does not count);
+  - every claim is declared under Papers/<Name>/ (or in Papers/<Name>.lean), and each Papers/<Name>/ has a
+    Sanity.lean that declares at least one `example`, `theorem`, `lemma`, `def`, `instance` or `abbrev`
+    (modifiers, attributes and `open … in` before it are fine) and imports a file of that paper (`Papers.<Name>`
+    or a module under it), so that what it tests is the paper's own definitions;
+  - no open issue is about a statement, a definition or the paper;
+  - nothing compiled from the project rests on `sorry`, the build warns of none, and the words `sorry` and
+    `admit` are nowhere in the code of Library/ and Papers/.
+
+CLAIMS. sources/<paper>/claims.txt has one full Lean name per line. Blank lines and lines that begin with `#`
+are skipped. A name listed twice is an error: nothing is reported until it is removed. So is one declaration
+listed under two spellings (`P.x` and `P.«x»`). The spelling in claims.txt is the claim's name everywhere:
+REVIEW.md and RESULTS.md must use it character for character.
+
+FINGERPRINTS. A claim's fingerprint covers its statement and every definition of this project that the
+statement depends on, directly or through other definitions (tools/Facts.lean says exactly what is hashed, and
+how; every hash is SHA-256, written as 64 hex digits). A changed proof never changes it. claims.lock.json is
+    {"claims":      {"Name.of_claim": {"statement": "<hash>", "depends": {"Name.of_definition": "<hash>", …}}, …},
+     "definitions": {"<hash>": {"parts": {"Name.of_definition": "<hash>"}, "uses": {"Name.of_definition": "<hash>", …}}, …}}
+A claim's `depends` lists the definitions its statement mentions; the hash beside each is the key of that
+definition's node under `definitions`, which holds the definition's own hash (`parts`; an inductive type and its
+constructors share a node) and the nodes of the definitions IT mentions (`uses`). A node's key is the hash of
+the node, so each hash in a claim's entry covers everything underneath, and every definition is stored once.
+The fingerprint that `--fingerprint` prints is the hash of the claim's entry. Whether anything changed is decided
+by that entry alone; the `definitions` part is what lets the gate say which definition it was.
+
+TABLES. REVIEW.md and RESULTS.md are read as Markdown tables, in one strict form. Programs that show Markdown
+do not all read it alike, and the gate must neither count a row that a reader of the page does not see as a
+row nor pass over one the reader does see; so whatever is outside this form is reported, never guessed at:
+
+  - A table is a header line, directly under it a line of dashes (divided by `|`, colons allowed), then the
+    rows, one per line. Each of these lines starts at the very beginning of its line and begins and ends with
+    `|` (spaces and tabs may follow, nothing else). The header, the line of dashes and every row have the same
+    number of cells. There is an empty line before the header and after the last row, unless the file starts
+    or ends there.
+  - Inside a table every `|` divides cells, between backticks too. A bar that is text is written `\\|`; a bar
+    straight after two or more backslashes is reported, because programs read it in different ways.
+  - Columns are found by the names in the header, in any order, with any other columns beside them. A name
+    is read by its words: capital letters, extra spaces, digits, backticks, bold marks and punctuation do not
+    matter. Two columns with the same one of the names the gate reads are reported, and so is a column whose
+    name has `Lean name` in it beside the `Lean name` column.
+  - Outside a table, a line with a `|` is reported (a row cut off from its table, a table with no line of
+    dashes), unless the bar is written `\\|` or stands between backticks.
+  - A fenced code block is not read: a table inside one is not a table. The fence starts at the very
+    beginning of its line, and a line that opens one with backticks has no other backtick. A fence in a list,
+    in a quotation or after spaces, and one that is never closed, are reported.
+  - An HTML comment that starts at the very beginning of a line, with nothing after its `-->`, is not read
+    either. `<!--` anywhere else (in running text, between backticks), a comment that is never closed, a line
+    that begins with any other HTML tag, and a first line `---` are reported.
+  - A second line of dashes inside a table is reported: it is what two tables with no empty line between them
+    look like.
+  - A cell that the gate reads has one exact form, and a cell with anything more in it is not read as that:
+    a Lean name is one code span (the full name between backticks); a verdict is the words alone, in any
+    capitals, plain or in one pair of bold or italic marks or backticks, with or without one full stop (inside
+    or after the marks); a fingerprint is its 64 hex digits, plain or between backticks. `Faithful*` is not
+    `Faithful`.
+
+While a file has anything that is reported, the gate counts nothing from it, and says which line it is.
+
+FREEZING NEEDS A REVIEW ROW, AND SO DOES COUNTING. A claim is frozen only if sources/<paper>/REVIEW.md has a
+table row for it, written after an independent review of exactly this statement (docs/3-statements.md), and a
+frozen claim counts only while that is still so. The review table has the columns `Lean name`, `Verdict` and
+`Fingerprint`:
+
+    | Lean name | Verdict | Fingerprint | Notes |
+    |---|---|---|---|
+    | `Example.lemma_1` | Faithful | `<the 64 hex digits printed by --fingerprint>` | as in the paper |
+
+The verdict must be `Faithful` or `Faithful to a documented correction`; `Differs` and `Cannot tell` are
+refused, and so is a row whose fingerprint is not the claim's current one (the statement or a definition under
+it changed after the review). Each row is about one claim: its `Lean name` cell holds that claim's name as
+claims.txt lists it, between backticks, and nothing else. A row with anything else there, or with a name that
+claims.txt does not list (another spelling, a claim since renamed or removed), is reported. When a name has
+several rows, the last one in the file counts. A table with none
+of the three columns is yours and is not read, unless one of its columns has a name that contains one of the
+three (`Verdicts`, `Lean name (old)`): the gate cannot tell whether that is meant as a review table. Such a
+table, and one with some of the three columns but not all, cannot be read: like a line in no table, they stop
+every row of the file from counting, and stop freezing, until they are put right.
+
+RESULTS. `--status` and the progress page count the paper's results by the rows of sources/<paper>/RESULTS.md,
+not by the claims. Every table in that file is a table of results; its header row names the columns
+`Lean name` and `Notes` (other columns are free, and a column `Result` is used to say which row is meant):
+
+    | Result | Where | Lean name | Status | Notes |
+    |---|---|---|---|---|
+    | Lemma 2.3 | main.tex:171 | `Name.lemma_2_3` | proved | |
+    | Theorem 4.1 | main.tex:300 | `Name.theorem_4_1_i`, `Name.theorem_4_1_ii` | proved | stated in two parts |
+    | Theorem A | main.tex:20 | `Name.theorem_4_1_i` | proved | same as Theorem 4.1: the introduction's wording |
+    | Remark 2.4 | main.tex:180 | | | cited background: [12, Thm 4.1] |
+
+A row is done only if its `Lean name` cell names at least one Lean name, every name in it is listed in
+claims.txt, and the gate reports each of them PROVED or DEFINED. (Each name stands between backticks; commas,
+semicolons, spaces and `<br>` separate names. A cell with anything else in it, such as a name without
+backticks, a remark or a struck-out name, is not read and its row is not done: remarks belong in `Notes`. An
+empty cell, or one of dashes, names nothing.) A row is left
+out of the count only if its `Notes` cell begins with the marker `no claim:` or `cited background:` (the words,
+then a colon; or the words alone), and its `Lean name` cell can be read. A sentence that begins with the words
+(`No claims are weakened here`, `Cited background, but the proof here is new`) is no marker. Such a row
+accounts for no claim.
+
+A claim may be named by more than one row only when the later row restates the earlier result, and says so:
+its `Notes` cell begins with `same as`, followed by the label of the earlier row (its `Result` cell) or by the
+Lean name the two rows share (`same as Theorem 4.1`, or `same as` and the name in backticks; more text may
+follow). The first row that names a claim is the result; a later row that names it again without `same as`
+counts for nothing and is a reason not to be finished. So is a row that names claims of two different earlier
+rows, whatever its notes say: one row cannot restate two results.
+
+Every claim in claims.txt must be named by some row that counts, and must be PROVED or DEFINED, before `--status`
+says finished: a claim that no row names is not passed over. A file that is missing, has no such table, or has a
+table, a row or a line the gate cannot read is a reason not to be finished, never "no results"."""
+import argparse, concurrent.futures, hashlib, itertools, json, os, pathlib, re, subprocess, sys, types
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+STANDARD = {"propext", "Classical.choice", "Quot.sound"}
+UNSAFE = "(unsafe-or-partial-definition)"         # what tools/Facts.lean reports in place of an axiom
+SCANNED = ("Library", "Papers", "vendor")
+MATHLIB = r"https://github\.com/leanprover-community/mathlib4(\.git)?/?"
+FAITHFUL = ("faithful", "faithful to a documented correction")
+# The pages written for the mathematician at the end (docs/9-finishing.md); the cover README is not checkable.
+PAGES = ("MAIN-STATEMENTS.md", "CORRECTIONS.md", "DIFFERENT-PROOFS.md", "HOW-TO-READ.md", "HOW-TO-VERIFY.md",
+         "RESOURCES.md", "HOW-IT-WAS-MADE.md")
+
+# Constructs that make Lean accept something the kernel has not fully checked from the three standard axioms, or
+# that hide something from the gate. Each is searched in the whole text of a file with its comments blanked, so
+# one that is broken across lines is found too. (literals that must be in the text for the pattern to match, the
+# pattern, the reason given, where it is looked for). `ALONE(w)` is the keyword `w` standing by itself, not as
+# part of a longer name (`P.extern`, `unsafe'`, `partial_fixpoint`, `«axiom»` are names). If a pattern has a
+# group, the line reported is that of the group.
+#
+# Where: CODE_ONLY, for words that also occur in honest names and strings (a string "a partial order" declares
+# nothing); ANYWHERE, in the contents of string literals too, for names that mean only the shortcut (a program
+# can make an option's name from a string, and nothing honest spells `debug.skipKernelTC`).
+#
+# `unsafe`, `partial`, `implemented_by`, `extern` and `axiom` are also read from Lean's environment, for every
+# declaration that was compiled (tools/Facts.lean; UNSAFE and AXIOM). The text is what sees them where the
+# environment cannot: in a file under vendor/ that nothing imports, which is never compiled; and in a
+# declaration that leaves nothing behind, such as an `example`. `extern` and `implemented_by` are attributes,
+# and are looked for where attributes are written: inside `@[…]` and `attribute […]`.
+ALONE = lambda w: r"(?<![\w.«'])" + w + r"(?![\w.'!?»])"
+CODE_ONLY, ANYWHERE = False, True
+SHORTCUTS = [(lits, re.compile(pat), why, where) for lits, pat, why, where in [
+    (("axiom",), ALONE("axiom"), "declares an axiom", CODE_ONLY),
+    (("native",), r"\bnative_decide\b|\+\s*native\b|\bnative\s*:=\s*true\b", "native evaluation trusts the compiler, not the kernel", ANYWHERE),
+    (("bv_decide",), r"\bbv_decide\b", "bv_decide relies on native evaluation", ANYWHERE),
+    (("ofReduce", "trustCompiler"), r"\bofReduceBool\b|\bofReduceNat\b|\btrustCompiler\b", "compiler-trust axiom", ANYWHERE),
+    (("unsafe",), ALONE("unsafe"), "replaces checked code with unchecked code", CODE_ONLY),
+    (("implemented_by", "extern"), r"(?:@\[|\battribute\s*\[)[^\]]*?(" + ALONE("(?:implemented_by|extern)") + ")",
+     "replaces checked code with unchecked code", CODE_ONLY),
+    (("partial",), ALONE("partial"), "the kernel never sees the body of a `partial` definition", CODE_ONLY),
+    (("skipKernelTC", "sorryAx"), r"debug\.skipKernelTC|\bsorryAx\b", "switches off or imitates the kernel check", ANYWHERE),
+    (("warn.sorry",), r"\bwarn\.sorry\b", "hides the warning for `sorry`", ANYWHERE),
+    (("propext", "choice", "sound", "sorryAx"),
+     r"\b(?:theorem|lemma|def|abbrev|axiom|opaque|instance)\s+(?:_root_\.)?(?:propext|Classical\.choice|Quot\.sound|sorryAx)\b",
+     "redeclares a core name", CODE_ONLY),
+    (("«",), r"«[^»]*(?:propext|choice|sound|sorry)[^»]*»", "quoted look-alike of a core name", CODE_ONLY),
+]]
+# The same idea for lakefile.toml, which can pass options to every file.
+LAKEFILE_SHORTCUTS = [(re.compile(r"\bsorry\b"), "hides the warning for `sorry`"),
+                      (re.compile(r"skipKernelTC"), "switches off or imitates the kernel check")]
+NEVER_CLOSED = {"comment": "a comment that is never closed: everything after this line is hidden from the gate",
+                "string": "a string that is never closed: the gate cannot tell where it ends",
+                "readings": "a string with `{` in a file that has too many such strings: each can be an interpolated "
+                            "string or a plain one, and they can be read in more ways than the gate follows. Write "
+                            "the `{` of a plain string as `\\x7b`, or split the file"}
+
+# --- reading Lean text ------------------------------------------------------------------------------------------
+# Lean 4's lexical rules, as in `Lean/Parser/Basic.lean` and `Init/Meta/Defs.lean` of the toolchain.
+
+def letterlike(c):
+    o = ord(c)
+    return (0x3b1 <= o <= 0x3c9 and o != 0x3bb or 0x391 <= o <= 0x3a9 and o not in (0x3a0, 0x3a3) or 0x3ca <= o <= 0x3fb
+            or 0x1f00 <= o <= 0x1ffe or 0x2100 <= o <= 0x214f or 0x1d49c <= o <= 0x1d59f
+            or 0xc0 <= o <= 0xff and o not in (0xd7, 0xf7) or 0x100 <= o <= 0x17f)
+
+def id_rest(c):
+    """Whether `c` can continue an identifier (so a `'` or `!` after it belongs to the name)."""
+    o = ord(c)
+    return (c.isascii() and (c.isalnum() or c in "_'!?")) or (o > 127 and (letterlike(c) or 0x2080 <= o <= 0x209c
+                                                                         or 0x1d62 <= o <= 0x1d6a or o == 0x2c7c))
+
+IN_CODE = re.compile(r"--|/-|[\"'«]")                   # where code stops being plain code
+IN_INTERPOLATION = re.compile(r"--|/-|[\"'«{}]")
+IN_COMMENT, IN_INTERPOLATED = re.compile(r"/-|-/"), re.compile(r'["\\{]')
+CHARACTER = re.compile(r"'(?:\\(?:[\\\"'rnt]|x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4})|[^\\'])'", re.S)
+BLANK, RUNS = re.compile(r"[^\n]"), re.compile(rb"\x00+|\x01+|\x02+")
+INTERPOLATING = ("s!", "f!")                            # after these a string is an interpolated one, for certain
+# (`m!` is not in the list: it belongs to the `Lean` library, so a file that does not import that may give the
+# name another meaning. A string after it is read both ways, like any other string with a `{`.)
+READINGS = 64                                           # how many ways of reading one file are followed at once
+CODE, STRING, COMMENT = 0, 1, 2
+
+def read(text):
+    """Which parts of a Lean file are code, which are the contents of string literals and which are comments:
+    (marks, problems). `marks` is a list of (start, end, kind) that covers the text in order, with kind CODE,
+    STRING or COMMENT. `problems` is a list of (line, why): a comment or string that never ends, and a file
+    with more ambiguous strings than the gate follows.
+
+    What is recognised: `--` comments; `/- … -/` comments, doc comments included, nested to any depth; string
+    literals with their escapes and gaps (a backslash hides whatever follows it); raw strings `r"…"`, `r#"…"#`
+    with any number of `#`; interpolated strings, where the text between `{` and `}` is code again (with its
+    own strings and comments); character literals, including `'"'` and `'\\"'`; names in « », inside which
+    nothing means anything; and the `'` and `!` that belong to an identifier. A quote or comment opener means
+    something only where Lean would look for one: inside a comment a quote is nothing, inside a string `--` is
+    nothing.
+
+    INTERPOLATED STRINGS. Whether `"…{…}…"` is an interpolated string is decided by Lean's parser, not by its
+    lexer: it is one after `s!` and `f!` (with any white space and comments between), and also after `m!`,
+    `dbg_trace`, `throwError`, `throwErrorAt ref`, `trace[…]`, `println!` and whatever syntax a project
+    defines with `interpolatedStr`; anywhere else it is a plain string in which `{` is a character. The two
+    readings can end the string in different places (`dbg_trace "{"--"}"; …` is one string and then code;
+    `f "{" --"}"; …` is a string and then a comment), so a wrong guess hides code. The gate does not guess. A
+    string without `{` reads the same both ways. A string after `s!` or `f!` is interpolated. Any other
+    string with a `{` is read BOTH ways, and each reading is followed for as long as the two differ (they
+    usually agree again within the line). A reading counts if it gets to the end of the file with every string
+    and comment closed, as the reading of a file that Lean compiled does; a character is then marked with the
+    most visible kind that any reading that counts gives it: CODE if one of them takes it as code. So nothing
+    that Lean may read as code is hidden, whichever reading is Lean's. The price: where two readings both
+    count, a word inside such a string, or in a comment after it, can be taken for code.
+
+    A comment or string is reported as never closed only if no reading at all gets to the end of the file
+    cleanly. If there are ever more than READINGS different readings to follow, the gate says so and reads
+    the remaining ambiguous strings as plain ones."""
+    n = len(text)
+    never, gave_up, heads = [], [], {}
+    CLEAN = "clean"                              # how a reading ends when nothing is left open; None when something is
+
+    def starts_token(k):                    # an identifier beginning at k is not the tail of a longer one
+        if k <= 0:
+            return k == 0
+        before = text[k - 2] if text[k - 1] == "." and k >= 2 else text[k - 1]
+        return not (id_rest(before) or before == "»")
+
+    # A reading is at a position, in one of two modes: "code", or "str" (the literal part of an interpolated
+    # string). `nodes` says what it is inside: None at the top level; otherwise the interpolated strings one of
+    # which it is in, each as (position of its quote, the `nodes` it was opened from, the `depth` there). In
+    # code inside a string, `depth` counts the braces that are open (None at the top level, where they mean
+    # nothing); `bang`: the last thing before this position, comments and white space aside, was `s!` or
+    # `f!`. Readings in the same mode, position, depth and bang are followed as one.
+    def step(mode, i, depth, bang, nodes):
+        """Read on from one event to the next. Returns the ways to go on, each as (marks, where it leads):
+        a reading (mode, position, depth, bang, nodes), or CLEAN or None at the end of the text."""
+        if mode == "str":
+            k = i
+            while True:
+                m = IN_INTERPOLATED.search(text, k)
+                if not m:
+                    never.extend((q, "string") for q, _, _ in nodes)
+                    return [([(i, n, STRING)], None)]
+                if m.group() != "\\":
+                    break
+                k = m.end() + 1                 # a backslash: whatever follows it is neither a quote nor a brace
+            marks = [(i, m.start(), STRING), (m.start(), m.end(), CODE)]
+            if m.group() == "{":
+                return [(marks, ("code", m.end(), 0, False, nodes))]
+            return [(marks, ("code", m.end(), d, False, back)) for back, d in {(back, d) for _, back, d in nodes}]    # the string ends
+        m = (IN_CODE if nodes is None else IN_INTERPOLATION).search(text, i)
+        if not m:
+            if nodes is not None:
+                never.extend((q, "string") for q, _, _ in nodes)
+            return [([(i, n, CODE)], CLEAN if nodes is None else None)]
+        j, t = m.start(), m.group()
+        marks = [(i, j, CODE)]
+        e = j
+        while e > i and text[e - 1] in " \t\r\n":
+            e -= 1
+        if e > i:
+            bang = text[max(e - 2, 0):e] in INTERPOLATING and starts_token(e - 2)
+        if t == "--":
+            k = text.find("\n", j)
+            k = n if k < 0 else k
+            return [(marks + [(j, k, COMMENT)], ("code", k, depth, bang, nodes))]
+        if t == "/-":
+            level, k = 1, j + 2
+            while level:
+                c = IN_COMMENT.search(text, k)
+                if not c:
+                    never.append((j, "comment"))
+                    return [(marks + [(j, n, COMMENT)], None)]
+                level, k = level + (1 if c.group() == "/-" else -1), c.end()
+            return [(marks + [(j, k, COMMENT)], ("code", k, depth, bang, nodes))]
+        if t == '"':
+            return [(marks + more, to) for more, to in string(j, depth, bang, nodes)]
+        if t == "«":
+            k = text.find("»", j) + 1 or j + 1
+        elif t == "'":
+            c = None if j and (id_rest(text[j - 1]) or text[j - 1] == "»") or text[j + 1:j + 2] == "'" else CHARACTER.match(text, j)
+            k = c.end() if c else j + 1
+        else:
+            k = j + 1
+        marks.append((j, k, CODE))
+        if t == "{":
+            return [(marks, ("code", k, depth + 1, False, nodes))]
+        if t == "}":
+            return [(marks, ("code", k, depth - 1, False, nodes) if depth else ("str", k, None, False, nodes))]
+        return [(marks, ("code", k, depth, False, nodes))]
+
+    def string(j, depth, bang, nodes):          # text[j] == '"', in code: which kind of string starts here?
+        quote, after = (j, j + 1, CODE), lambda k: ("code", k, depth, False, nodes)
+        k = j
+        while k > 0 and text[k - 1] == "#":
+            k -= 1
+        if k > 0 and text[k - 1] == "r" and starts_token(k - 1):      # a raw string
+            close = '"' + "#" * (j - k)
+            end = text.find(close, j + 1)
+            if end < 0:
+                never.append((j, "string"))
+                return [([quote, (j + 1, n, STRING)], None)]
+            return [([quote, (j + 1, end, STRING), (end, end + len(close), CODE)], after(end + len(close)))]
+        k, brace, end = j + 1, False, None           # read as a plain string: where it ends, and whether it has a `{`
+        while end is None:
+            m = IN_INTERPOLATED.search(text, k)
+            if not m:
+                break
+            if m.group() == '"':
+                end = m.start()
+            elif m.group() == "\\":
+                k = m.end() + 1
+            else:
+                brace, k = True, m.end()
+        if brace and not bang and len(heads) >= READINGS:
+            gave_up.append(j)
+            brace = False
+        ways = []
+        if not (brace and bang):                     # the plain reading
+            if end is None:
+                never.append((j, "string"))
+                ways.append(([quote, (j + 1, n, STRING)], None))
+            else:
+                ways.append(([quote, (j + 1, end, STRING), (end, end + 1, CODE)], after(end + 1)))
+        if brace:                                    # the interpolated reading
+            ways.append(([quote], ("str", j + 1, None, False, frozenset([(j, nodes, depth)]))))
+        return ways
+
+    def flatten(over):
+        """Marks that overlap, as marks that do not: each character gets the most visible kind any of them gives it."""
+        lo, hi = min(a for a, _, _ in over), max(b for _, b, _ in over)
+        kinds = bytearray([COMMENT]) * (hi - lo)
+        for kind in (STRING, CODE):
+            for a, b, k in over:
+                if k == kind:
+                    kinds[a - lo:b - lo] = bytes([kind]) * (b - a)
+        return [(lo + m.start(), lo + m.end(), kinds[m.start()]) for m in RUNS.finditer(kinds)]
+
+    # While there is one reading, its marks are final. From the first string that can be read two ways, every
+    # piece read is kept with the reading it belongs to (`pieces`: the reading it comes from, the one it leads
+    # to, its marks), and the reading furthest behind is taken a step further, until one reading is left or the
+    # text ends. Then only the pieces that lead to that reading count (at the end of the text: to a clean end,
+    # if there is one), and the marks of those are laid over each other.
+    marks, clean, pieces, ids, fresh = [], False, None, {}, itertools.count(1)
+    heads[("code", 0, None, False)] = None
+    while heads:
+        if pieces is None:
+            key, nodes = heads.popitem()
+            ways = step(*key, nodes)
+            if len(ways) == 1:
+                more, to = ways[0]
+                marks += more
+                if isinstance(to, tuple):
+                    heads[to[:4]] = to[4]
+                clean = clean or to is CLEAN
+                continue
+            pieces, ids, source, ended = [], {}, 0, False
+        else:
+            key = min(heads, key=lambda h: h[1])
+            nodes, source = heads.pop(key), ids.pop(key)
+            ways = step(*key, nodes)
+        for more, to in ways:
+            if isinstance(to, tuple):
+                k = to[:4]
+                if k in heads:
+                    heads[k] = to[4] if heads[k] is None else heads[k] | to[4]
+                else:
+                    heads[k], ids[k] = to[4], next(fresh)
+                to = ids[k]
+            pieces.append((source, to, more))
+        ended = any(to is CLEAN for _, to in ways) or ended
+        if not heads or len(heads) == 1 and not ended:
+            # The readings that count: the one that is left; at the end of the text those that ended cleanly, and
+            # if none did, every one (the file is reported, and nothing in it is passed over).
+            counts, keep = set(ids.values()) or ({CLEAN} if ended else {None}), []
+            for source, to, more in reversed(pieces):
+                if to in counts:
+                    keep += more
+                    counts.add(source)
+            marks += flatten(keep)
+            clean, pieces = clean or ended, None
+    line = lambda i: text.count("\n", 0, i) + 1
+    problems = set() if clean else {(line(i), NEVER_CLOSED[what]) for i, what in never}
+    problems |= {(line(i), NEVER_CLOSED["readings"]) for i in gave_up[:1]}
+    return [m for m in marks if m[0] < m[1]], sorted(problems)
+
+def render(text, marks, strings=True):
+    """`text` with its comments blanked out, and with strings=False the contents of string literals too.
+    Line numbers are kept, and so is the position of every character that is left."""
+    show = STRING if strings else CODE
+    return "".join(text[a:b] if kind <= show else BLANK.sub(" ", text[a:b]) for a, b, kind in marks)
+
+def lex(text, strings=True):
+    """`text` with its comments blanked out (and with strings=False the contents of string literals too), line
+    numbers kept; and a list of (line, why) for what the reading could not settle. See `read`."""
+    marks, problems = read(text)
+    return render(text, marks, strings), problems
+
+def sources(*tops):
+    return [f for top in tops for f in sorted((ROOT / top).rglob("*.lean"))]
+
+def shortcuts():
+    found = []
+    for f in sources(*SCANNED):
+        raw = f.read_text(errors="replace")
+        marks, opened = read(raw)
+        hits, texts = {(line, len(SHORTCUTS), why) for line, why in opened}, {}
+        for k, (lits, pat, why, where) in enumerate(SHORTCUTS):
+            if any(l in raw for l in lits):
+                if where not in texts:
+                    texts[where] = render(raw, marks, strings=where)
+                hits |= {(texts[where].count("\n", 0, m.start(m.lastindex or 0)) + 1, k, why) for m in pat.finditer(texts[where])}
+        found += [f"SHORTCUT     {f.relative_to(ROOT)}:{line}   ({why})" for line, _, why in sorted(hits)]
+    try:
+        toml = (ROOT / "lakefile.toml").read_text(errors="replace").splitlines()
+    except OSError:
+        toml = []
+    for i, line in enumerate(toml, 1):
+        found += [f"SHORTCUT     lakefile.toml:{i}   ({why})" for pat, why in LAKEFILE_SHORTCUTS if pat.search(re.sub(r"#.*", "", line))]
+    return found
+
+def packages():
+    """Outside packages. The gate replays and scans this project's own files only, and takes Mathlib on trust;
+    any other package would be trusted without a look. So: no `lakefile.lean` (a build file written in Lean can
+    run anything), exactly one `require` in lakefile.toml, for Mathlib, and nothing in lake-manifest.json but
+    Mathlib from its own repository and the packages Mathlib's own manifest lists, at the versions it lists."""
+    vendor = "copy the reviewed .lean files you need into vendor/ instead (docs/5-foundations.md)"
+    found = []
+    if (ROOT / "lakefile.lean").exists():
+        found.append("PACKAGE      lakefile.lean   (a build file written in Lean can run any program and add any "
+                     "package; configure the build in lakefile.toml only)")
+    try:
+        toml = re.sub(r"#.*", "", (ROOT / "lakefile.toml").read_text())
+    except OSError:
+        toml = ""
+    tables = re.split(r"^\s*\[", toml, flags=re.M)
+    required = [re.search(r"""^\s*name\s*=\s*["']([^"']*)["']""", t, flags=re.M) for t in tables
+                if re.match(r"""\[\s*["']?require["']?\s*\]\]""", t)]
+    names = [m.group(1) if m else "?" for m in required]
+    for n in names:
+        if n != "mathlib":
+            found.append(f"PACKAGE      lakefile.toml   (requires the package `{n}`; the only package allowed is "
+                         f"Mathlib: {vendor})")
+    if len(re.findall(r"\brequire\b", toml)) != len(names) or names.count("mathlib") > 1:
+        found.append("PACKAGE      lakefile.toml   (mentions `require` in a way the gate cannot read; keep exactly "
+                     "one [[require]] table, for Mathlib)")
+    try:
+        listed = json.loads((ROOT / "lake-manifest.json").read_text())["packages"]
+        if not (isinstance(listed, list) and all(isinstance(p, dict) for p in listed)):
+            raise ValueError
+    except OSError:
+        listed = []                    # no manifest: lake writes one as soon as there is a package
+    except (ValueError, KeyError, TypeError):
+        return found + ["PACKAGE      lake-manifest.json   (cannot be read; restore it from git)"]
+    try:
+        own = json.loads((ROOT / ".lake" / "packages" / "mathlib" / "lake-manifest.json").read_text())["packages"]
+        own = {p["name"]: (p.get("url"), p.get("rev")) for p in own}
+    except (OSError, ValueError, KeyError, TypeError):
+        own = {}
+    for p in listed:
+        n = p.get("name")
+        if n == "mathlib":
+            ok = p.get("type") == "git" and not p.get("inherited") and re.fullmatch(MATHLIB, p.get("url") or "")
+        else:
+            ok = p.get("inherited") is True and own.get(n) == (p.get("url"), p.get("rev"))
+        if not ok:
+            found.append(f"PACKAGE      lake-manifest.json   (the package `{n}` is not Mathlib from its own "
+                         f"repository, nor one of the packages Mathlib itself uses at the version it uses: {vendor})")
+    return found
+
+def run(cmd, apart=False):
+    """Run a command in the project's folder: (exit code, everything it printed). With apart=True, what it
+    printed as its answer and what it printed as messages are returned separately."""
+    try:
+        p = subprocess.run(cmd, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    except OSError as e:
+        return 1, (("", str(e)) if apart else str(e))
+    out, err = p.stdout.decode("utf-8", "replace"), p.stderr.decode("utf-8", "replace")
+    return p.returncode, ((out, err) if apart else out + err)
+
+# --- what Lean says ---------------------------------------------------------------------------------------------
+
+def facts(claims, decls=False, todo=False, thorough=False, sweep=False):
+    """Build the project and ask Lean, in one process, for everything the gate needs (tools/Facts.lean):
+    the project's compiled modules (with the compiled file Lean really loads for each, and what each imports),
+    each claim's axioms and fingerprint, what the kernel does not stand behind among the project's declarations
+    (`flags`: name, module, what, and for a `partial` one the place where it was declared), and on request
+    which declarations rest on more than the standard axioms (`sweep`, giving `rest`), every declaration
+    (`decls`) and the work queue (`todo`). Axioms are found by following every proof of this project that is
+    under what was asked about; for a declaration of Mathlib or Lean's core, the list Lean recorded when that
+    library was compiled is used, unless `thorough` (the final check), which follows those proofs too. Also
+    kept: the places where the build warned that a declaration uses `sorry` (`warned`; lake repeats the
+    warnings of files it does not compile again), and the source file of each compiled module (`sources`, see
+    `tie`)."""
+    # Every source file under Library/ and Papers/ is named to lake as something to build, whatever the default
+    # targets of lakefile.toml are: a file that `lake build` alone would skip keeps an old compiled file, and
+    # the gate would read that. (What these files import, in vendor/ for instance, lake brings up to date too.)
+    mods = [".".join(f.relative_to(ROOT).with_suffix("").parts) for f in sources("Library", "Papers")]
+    code, log = run(["lake", "build"] + ["+" + m for m in mods])
+    if code != 0:
+        sys.exit("The project does not build. Fix that first:\n" + log[-3000:] + ("\n(Every .lean file under Library/ and "
+                 "Papers/ is compiled, so each must belong to a library of lakefile.toml.)" if "unknown module" in log else ""))
+    warned = sorted({(os.path.normpath(p), int(l)) for p, l in re.findall(r"(?m)^warning: (\S.*?):(\d+):\d+: declaration uses ", log)})
+    d = ROOT / ".check"; d.mkdir(exist_ok=True)
+    (d / "facts.request").write_text("".join(f"IMPORT {m}\n" for m in mods) + "".join(f"CLAIM {c}\n" for c in claims)
+                                     + ("DECLS\n" if decls else "") + ("TODO\n" if todo else "") + ("SWEEP\n" if sweep else "")
+                                     + ("FOLLOW-EVERY-PROOF\n" if thorough else ""))
+    code, (log, messages) = run(["lake", "env", "lean", "--run", "tools/Facts.lean", ".check/facts.request"], apart=True)
+    F = types.SimpleNamespace(modules={}, oleans={}, claims={}, nodes={}, decls={}, todo=[], axioms=[], followed=0,
+                              flags=[], rest=[], warned=warned, sources={})
+    consts, found, rest = {}, {}, []
+    for line in log.split("\n"):
+        w = line.split(" ")
+        if w[0] == "MODULE": F.modules[w[1]] = w[2:]
+        elif w[0] == "OLEAN": F.oleans[w[1]] = ROOT / line.split(" ", 2)[2]
+        elif w[0] == "CONST":
+            n = int(w[5])
+            consts[w[1]] = (w[3] == "1", w[4], w[6:6 + n], line.split(" ", 6 + n)[-1])     # aux?, block, mentions, text
+        elif w[0] == "CLAIM": found[int(w[1])] = w[2:]
+        elif w[0] == "DECL": F.decls[w[1]] = {"module": w[2], "kind": w[3], "axioms": set(w[4:])}
+        elif w[0] == "TODO": F.todo.append((w[1], w[2], w[3:]))
+        elif w[0] == "OWNAXIOM": F.axioms.append((w[1], w[2]))
+        elif w[0] == "FLAG": F.flags.append((w[1], w[2], w[3], tuple(map(int, w[4:8])) if len(w) == 8 else None))
+        elif w[0] == "REST": F.rest.append((w[1], w[2], w[3:]))
+        elif w[0] == "FOLLOWED": F.followed = int(w[1])
+        elif line != "DONE": rest.append(line)
+    missing = [m for m in mods if m not in F.modules]
+    if code != 0 or "DONE" not in log.split("\n") or len(found) != len(claims) or missing:
+        sys.exit("Could not inspect the project" + (f" (the compiled file of {missing[0]} is not inside this folder, "
+                 "so the gate cannot replay it; leave lake's build folder where it is)" if missing and code == 0 else "")
+                 + ":\n" + (messages + "\n".join(rest))[-3000:])
+    F.sources = tie(F)
+    # A declaration's hash: SHA-256 of its canonical text, in which each mention of an auxiliary declaration
+    # that Lean made up (`@name`, flagged by Facts.lean) is replaced by that declaration's own hash.
+    aux = {n for n, c in consts.items() if c[0]} - {f[0] for f in found.values()}
+    hashes = {}
+    def digest(n, above=()):
+        if n not in hashes:
+            if n in above:
+                sys.exit(f"Could not inspect the project: {n} is defined in terms of itself.")
+            words = [("@=" + digest(w[1:], above + (n,))) if w[:1] == "@" and w[1:] in aux else w
+                     for w in consts[n][3].split(" ")]
+            hashes[n] = hashlib.sha256(" ".join(words).encode("utf-8")).hexdigest()
+        return hashes[n]
+    # The definitions under the claims form a graph of blocks (a block is one declaration, or an inductive type
+    # with its constructors). Each block gets a node: the hashes of its declarations (`parts`) and, by name, the
+    # hashes of the nodes of the blocks it mentions (`uses`). A node's hash therefore covers everything under it,
+    # and each block is hashed once, however many claims rest on it.
+    members, used, deep = {}, {}, {}
+    for n in consts:
+        if n not in aux:
+            members.setdefault(consts[n][1], []).append(n)
+    def uses(b):                                # the blocks that `b` mentions, looking through auxiliary declarations
+        out, seen, queue = set(), set(), [d for n in members[b] for d in consts[n][2]]
+        while queue:
+            d = queue.pop()
+            if d not in seen:
+                seen.add(d)
+                if d in aux: queue.extend(consts[d][2])
+                elif consts[d][1] != b: out.add(consts[d][1])
+        return sorted(out)
+    def settle(root):                           # hash `root` and every block under it, lowest first; no recursion
+        stack, opened = [root], set()
+        while stack:
+            b = stack[-1]
+            if b in deep:
+                stack.pop()
+                continue
+            used.setdefault(b, uses(b))
+            waiting = [u for u in used[b] if u not in deep]
+            if waiting and b in opened:
+                sys.exit(f"Could not inspect the project: {b} is defined in terms of itself.")
+            opened.add(b)
+            stack.extend(waiting)
+            if not waiting:
+                node = {"parts": {n: digest(n) for n in sorted(members[b])}, "uses": {u: deep[u] for u in used[b]}}
+                deep[b] = fingerprint(node)
+                F.nodes[deep[b]] = node
+        return F.nodes[deep[root]]
+    own, spelled = {a for a, _ in F.axioms}, {}
+    for i, c in enumerate(claims):
+        if found[i] == ["MISSING"]:
+            F.claims[c] = None
+            continue
+        name, kind, module = found[i][:3]
+        axioms, node = set(found[i][3:]), settle(consts[name][1])
+        F.claims[c] = {"kind": kind, "module": module, "open": "sorryAx" in axioms,
+                       "nonstandard": sorted(a for a in axioms if a in own or a not in STANDARD | {"sorryAx"}),
+                       "print": {"statement": fingerprint(node["parts"]), "depends": node["uses"]}}
+        spelled.setdefault(name, []).append(c)
+    twice = [sorted(set(cs)) for cs in spelled.values() if len(set(cs)) > 1]
+    if twice:
+        # Lean finds one declaration under several spellings (`P.x`, `P.«x»`, a private one by its short name).
+        # Listed under two of them it would be counted as two claims, and a review row for one spelling would
+        # say nothing about the other.
+        sys.exit("claims.txt lists one declaration under more than one name: " + "; ".join(" and ".join(cs) for cs in twice[:5])
+                 + (" …" if len(twice) > 5 else "") + ". List each declaration once, under one spelling (the same one in "
+                 "every paper's claims.txt, if it is a claim of more than one paper), and use that spelling in "
+                 "REVIEW.md and RESULTS.md too.")
+    return F
+
+def fingerprint(entry):
+    """One hash for a lock entry or for a node."""
+    return hashlib.sha256(json.dumps(entry, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+def reviewed_as(fact):
+    """The fingerprint a review row must carry: the hash of the claim's lock entry, which covers the statement
+    and, through the nodes, every definition under it."""
+    return fingerprint(fact["print"])
+
+# --- problems that concern the whole project --------------------------------------------------------------------
+
+def replay_keys(F):
+    """For each module, a hash that changes whenever its replay could come out differently: it covers the
+    module's compiled files, the same hash of every project module it imports, tools/Replay.lean, the Lean
+    version and lake-manifest.json (which pins Mathlib)."""
+    modules = F.modules
+    salt = hashlib.sha256()
+    for part in (run(["lake", "env", "lean", "--version"])[1].encode(), (ROOT / "tools" / "Replay.lean").read_bytes(),
+                 (ROOT / "lean-toolchain").read_bytes() if (ROOT / "lean-toolchain").exists() else b"",
+                 (ROOT / "lake-manifest.json").read_bytes() if (ROOT / "lake-manifest.json").exists() else b""):
+        salt.update(hashlib.sha256(part).digest())
+    keys, left = {}, dict(modules)
+    while left:                                          # a module's key needs the keys of what it imports
+        ready = [m for m in left if all(i in keys or i not in modules for i in left[m])] or list(left)
+        for m in ready:
+            h = hashlib.sha256(salt.digest() + m.encode())
+            for part in ("", ".server", ".private"):          # a `module` file is compiled into three parts
+                f = pathlib.Path(str(F.oleans[m]) + part)
+                h.update(hashlib.sha256(f.read_bytes()).digest() if f.exists() else b"-")
+            for i in sorted(set(left.pop(m))):
+                h.update(keys.get(i, "").encode() + b";")
+            keys[m] = h.hexdigest()
+    return keys
+
+def replay(F, cache=True):
+    """Replay this project's compiled modules through Lean's kernel (tools/Replay.lean), independently of the
+    session that compiled them. This is what catches a declaration that was added without the kernel's check
+    (by a metaprogram, an option, or anything else the text scan cannot see). Returns report lines, empty when
+    every module passes. If the check cannot be run, that is reported too: nothing counts as proved on an
+    unchecked build.
+
+    A module that passed is not replayed again until its key changes (`replay_keys`). The record is
+    .check/replayed.json. An entry whose key does not match is ignored, and so is a record that cannot be
+    read. The record is a convenience, not evidence: anyone who can write files here can write it. With
+    cache=False (`--status`, the final check) every module is replayed whatever the record says."""
+    d = ROOT / ".check"; d.mkdir(exist_ok=True)
+    record = d / "replayed.json"
+    try:
+        seen = json.loads(record.read_text())
+    except (OSError, ValueError):
+        seen = {}
+    seen = seen if isinstance(seen, dict) else {}
+    keys, modules = replay_keys(F), F.modules
+    todo = sorted(m for m in modules if not (cache and seen.get(m) == keys[m]))
+    # One module per process, a few at a time: each needs under a GB of its own memory. (Lean's `leanchecker`
+    # does the same replay, but takes a name as "this module and everything under it" and replays all of those
+    # at once, which needs tens of GB on a large project. tools/Replay.lean replays exactly one module.)
+    def one(m):
+        return m, run(["lake", "env", "lean", "--run", "tools/Replay.lean", m])
+    failures, passed = [], {m: keys[m] for m in modules if m not in todo}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min((os.cpu_count() or 2) // 2, 4))) as pool:
+        for m, (code, log) in pool.map(one, todo):
+            if code == 0:
+                passed[m] = keys[m]
+            else:
+                why = " ".join(l.strip() for l in log.strip().splitlines()[-6:])[:400] or f"the replay exited with code {code}"
+                failures.append(f"UNCHECKED    {m}   (failed the independent kernel replay: {why})")
+    record.write_text(json.dumps(passed, indent=0, sort_keys=True) + "\n")
+    return failures
+
+def tie(F):
+    """The source file of each compiled module of this project, as {module: path}, with None where lake knows
+    no source for it (a compiled file left behind by a library that is no longer in lakefile.toml, which Lean
+    still finds). lake is asked, for all modules at once; it builds nothing for this."""
+    found, unknown = {m: None for m in F.modules}, set()
+    names = [m for m in sorted(F.modules) if re.fullmatch(r"[\w.'!?]+", m)]      # (names lake's command line can take)
+    while True:
+        ask = [m for m in names if m not in unknown]
+        if not ask:
+            return found
+        code, (out, err) = run(["lake", "query", "--json"] + [f"+{m}:lean" for m in ask], apart=True)
+        new = set(re.findall(r"unknown module `([^`]+)`", out + err)) & set(ask)
+        if code == 0 or not new:
+            break
+        unknown |= new
+    try:
+        paths = [json.loads(l) for l in out.splitlines() if l.startswith('"')]
+        if code != 0 or len(paths) != len(ask) or not all(isinstance(p, str) for p in paths):
+            raise ValueError
+    except ValueError:
+        sys.exit("Could not inspect the project: lake did not say which file each module is compiled from:\n" + (out + err)[-2000:])
+    found.update(zip(ask, map(pathlib.Path, paths)))
+    return found
+
+def unscanned(F):
+    """Compiled modules of this project whose source file the shortcut scan never reads."""
+    tops = [os.path.realpath(ROOT / top) + os.sep for top in SCANNED]
+    out = []
+    for m in sorted(F.modules):
+        source = F.sources.get(m)
+        if source is None:
+            out.append(f"UNSCANNED    {m}   (compiled into this project, but lake knows no source file for it, so "
+                       "the gate cannot read it; remove the stray compiled file)")
+        elif not any(os.path.realpath(source).startswith(top) for top in tops):
+            where = os.path.relpath(os.path.realpath(source), os.path.realpath(ROOT))
+            out.append(f"UNSCANNED    {m}   (compiled into this project from {where}, which is not under Library/, "
+                       "Papers/ or vendor/, where the gate looks for shortcuts; move it there)")
+    return out
+
+FLAGS = {"unsafe": "an `unsafe` definition, in {m}: the kernel does not check it",
+         "partial": "a `partial` definition, in {m}: the kernel never sees its body, only some value of its type; "
+                    "define it by a recursion Lean can check",
+         "implemented_by": "carries `implemented_by`, in {m}: compiled code runs another definition than the one the kernel has",
+         "extern": "carries `extern`, in {m}: compiled code runs foreign code in place of the definition the kernel has"}
+
+DERIVING = re.compile(ALONE("deriving") + r"(?:\s+instance)?\s+(?:[\w.'!?«»]+\s*,\s*)*$")
+
+def derived(F, module, at, texts):
+    """Whether a `partial` constant was made by a deriving handler: `deriving Repr`, `BEq`, `Hashable`, `Ord` and
+    others define their functions on a recursive type as `partial` ones. Those are Lean's own helpers for
+    printing, comparing and hashing, and are not a problem of the project. (A claim that rests on one is
+    NONSTANDARD all the same: tools/Facts.lean marks every `partial` constant under a claim.)
+
+    Lean records where each declaration was written (`at`: line, column, end line, end column, as
+    tools/Facts.lean reports them). For a handler's helper that place is the name of the class in the
+    `deriving` clause, and nothing else. So the constant is taken for a derived one only if the source file, read
+    as code, has exactly a name there and before it `deriving`, or `deriving instance`, and the names before it
+    in the list. A `partial def` that someone wrote sits at its own `partial def …`, wherever it is and whatever
+    it is called, and stays a problem; so does one made by a macro, which sits where the macro is used."""
+    source = F.sources.get(module)
+    if at is None or source is None:
+        return False
+    if module not in texts:
+        try:
+            code = lex(pathlib.Path(source).read_text(errors="replace"), strings=False)[0]
+        except OSError:
+            code = ""
+        texts[module] = (code, [0] + [m.end() for m in re.finditer("\n", code)])
+    code, starts = texts[module]
+    line, col, end_line, end_col = at
+    if not (1 <= line == end_line <= len(starts) and col < end_col):
+        return False
+    a, b = starts[line - 1] + col, starts[line - 1] + end_col
+    return bool(re.fullmatch(r"[\w.'!?«»]+", code[a:b]) and DERIVING.search(code[max(a - 2000, 0):a]))
+
+def problems(F, cache=True):
+    """Everything that makes the whole project untrusted, as report lines."""
+    own = [f"AXIOM        {a}   (an axiom declared by this project, in {m}: prove it instead)" for a, m in F.axioms]
+    mine, users = {a for a, _ in F.axioms}, {}
+    for n, m, axioms in F.rest:                 # axioms of other libraries under any declaration of this project
+        for a in axioms:
+            if a not in mine and a not in STANDARD | {"sorryAx", UNSAFE}:
+                users.setdefault(a, []).append(f"{n} in {m}")
+    other = [f"AXIOM        {a}   (an axiom of another library, not one of Lean's three standard ones; used by "
+             + ", ".join(users[a][:3]) + (f" and {len(users[a]) - 3} more" if len(users[a]) > 3 else "") + ")" for a in sorted(users)]
+    texts = {}
+    flagged = [f"UNSAFE       {n}   ({FLAGS.get(what, what + ', in {m}').format(m=m)})" for n, m, what, at in F.flags
+               if not (what == "partial" and derived(F, m, at, texts))]
+    return packages() + unscanned(F) + replay(F, cache) + own + other + flagged + shortcuts()
+
+# --- one claim --------------------------------------------------------------------------------------------------
+
+def hashes(d):
+    return isinstance(d, dict) and all(isinstance(k, str) and isinstance(v, str) for k, v in d.items())
+
+def frozen(entry):
+    """A claim's lock entry, if it is in the current format; None for no entry or an old-format one."""
+    ok = isinstance(entry, dict) and set(entry) == {"statement", "depends"} and isinstance(entry["statement"], str) and hashes(entry["depends"])
+    return entry if ok else None
+
+def under(depends, nodes):
+    """Every definition under a claim, as {name: hash}, found by following its `depends` through `nodes`; and
+    whether every node on the way was there."""
+    parts, whole, seen, queue = {}, True, set(), list(depends.values())
+    while queue:
+        k = queue.pop()
+        if k not in seen:
+            seen.add(k)
+            if k in nodes:
+                parts.update(nodes[k]["parts"]); queue.extend(nodes[k]["uses"].values())
+            else:
+                whole = False
+    return parts, whole
+
+def difference(old, lock, new, F):
+    """In words: what differs between a frozen entry and the current one."""
+    out = ["the statement itself"] if old["statement"] != new["statement"] else []
+    if old["depends"] != new["depends"]:
+        (a, whole), (b, _) = under(old["depends"], lock.nodes), under(new["depends"], F.nodes)
+        defs = ([f"{n} (changed)" for n in sorted(a.keys() & b.keys()) if a[n] != b[n]]
+                + [f"{n} (now used)" for n in sorted(b.keys() - a.keys())]
+                + [f"{n} (no longer used)" for n in sorted(a.keys() - b.keys())])
+        if not whole or not defs:
+            out.append("definitions it depends on (claims.lock.json no longer holds the frozen ones, so the gate cannot say which)")
+        else:
+            out.append("definitions it depends on: " + ", ".join(defs[:12]) + (f" and {len(defs) - 12} more" if len(defs) > 12 else ""))
+    return "; ".join(out)
+
+def status(F, lock, name, bad, rows):
+    """The status of one claim, as (word, note): from what Lean says about it (`F`), its entry in
+    claims.lock.json (`lock`), whether the project has problems (`bad`), and the review rows of REVIEW.md
+    (`rows`). This is the only place where a status is decided: the gate, `--status` and the progress page all
+    call it."""
+    fact, entry = F.claims[name], lock.claims.get(name)
+    if fact is None:
+        return "MISSING", ("listed in claims.txt but not in the Lean project (or it is the name of more than one "
+                           "private declaration)")
+    was, notes = frozen(entry), []
+    # A frozen, unchanged statement that REVIEW.md no longer backs.
+    withdrawn = unreviewed(name, fact, rows) if was and was == fact["print"] else None
+    if was and was != fact["print"]:
+        word = "CHANGED"
+        notes.append(f"differs from what was frozen: {difference(was, lock, fact['print'], F)}. Restore it; a "
+                     "correction gets a new name, or a new review and --refreeze (docs/3-statements.md)")
+    elif fact["nonstandard"]:
+        word, axioms = "NONSTANDARD", [a for a in fact["nonstandard"] if a != UNSAFE]
+        notes += ["uses axioms " + ", ".join(axioms)] if axioms else []
+        notes += ["rests on an `unsafe` or `partial` definition (or on a constant filled in by `initialize`), of which "
+                  "the kernel checks nothing or has only some value of the type"] if UNSAFE in fact["nonstandard"] else []
+    elif fact["open"]:
+        word = "OPEN"; notes.append("a `sorry` remains in it or underneath it")
+    elif bad:
+        word = "UNTRUSTED"; notes.append("the project has the problems listed above; remove them first")
+    elif not was:
+        word = "UNFROZEN"; notes.append("its proof is complete, but the statement is not yet reviewed and frozen, so it does not count")
+    elif withdrawn:
+        word = "UNREVIEWED"
+    else:
+        word = "PROVED" if fact["kind"] == "thm" else "DEFINED"
+    if withdrawn:
+        notes.append(f"frozen, but REVIEW.md does not back it, so it does not count: {withdrawn}. Nothing needs "
+                     "freezing again unless the statement changes")
+    if entry is not None and not was:
+        notes.append("its entry in claims.lock.json is in an old format that did not cover the definitions it "
+                     "depends on: have the statement reviewed again and freeze it again (--fingerprint, a row in "
+                     "REVIEW.md, --freeze)")
+    elif not was and word != "UNFROZEN":
+        notes.append("statement not yet frozen")
+    if fact["kind"] != "thm":
+        notes.append("this is a definition, not a theorem: the gate only shows it compiles without `sorry`")
+    return word, "; ".join(notes)
+
+class Reviews(dict):
+    """The review rows, {Lean name: (verdict, fingerprint)}; and `unreadable`, (line, what is wrong there) when
+    REVIEW.md has something the gate cannot read as rows, or None."""
+    unreadable = None
+
+REVIEW_COLUMNS = ("lean name", "verdict", "fingerprint")
+FORM = ("A table is a header line, a line of dashes under it, then its rows, with an empty line before the header and "
+        "after the last row; each of these lines starts at the very beginning of its line and begins and ends with `|`")
+NO_TABLE = ("a line with `|` that is in no table. " + FORM + ". Make the line a row of a table; if it is not meant as "
+            "one, write the bar as `\\|` or put the text in backticks (in a formula, write `\\lvert x \\rvert` or `\\mid`)")
+SECOND_RULE = ("a second line of dashes inside a table. If a new table starts here, put an empty line before its header "
+               "line; if a row has nothing to say, leave its cells empty instead of filling the row with dashes")
+BEFORE_TABLE = "a table directly under other text. Put an empty line before its header line"
+AFTER_TABLE = ("a line directly under a table that is not one of its rows (programs that show Markdown may still take "
+               "it for a row). Put an empty line after the table's last row")
+OUTER_BARS = ("a table line that does not both begin and end with `|`, so that its cells cannot be counted with "
+              "certainty. Begin and end every line of a table with `|`")
+INDENTED = ("a table line that does not start at the very beginning of its line. Remove what stands before its first "
+            "`|`: a table is not put in a list, in a quotation or after spaces")
+CELL_COUNT = ("a row whose number of cells is not the number of its table's columns. Inside a table every `|` divides "
+              "cells, between backticks too: write a bar that is text as `\\|` (in a formula, `\\lvert x \\rvert` or `\\mid`)")
+HEAD_COUNT = ("a line of dashes that does not have exactly one group of dashes for each cell of the header line "
+              "above it, which is not a table. Give it one group of dashes for each column, and nothing else")
+TWO_BACKSLASHES = ("a `|` straight after two or more backslashes, which programs that show Markdown read in different "
+                   "ways. Put a space between the backslashes and the bar")
+FENCE_FORM = ("a code fence (``` or ~~~) the gate cannot be sure of. A code fence starts at the very beginning of "
+              "its line (not in a list, in a quotation or after spaces), the line that opens one with backticks has "
+              "no other backtick, and the line that closes it has nothing else on it")
+UNCLOSED_FENCE = ("a code fence (``` or ~~~) that is never closed, so the gate cannot tell which of the lines after it are "
+                  "code. Close it")
+COMMENT_FORM = ("`<!--` where the gate cannot be sure what is commented out. An HTML comment starts at the very "
+                "beginning of a line and nothing follows its `-->` on that line (and `<!-->` and `<!--->` are not "
+                "comments for every program: write `<!-- -->`); in running text, leave `<!--` out")
+UNCLOSED_COMMENT = "an HTML comment (`<!--`) that is never closed. Close it with `-->`"
+RAW_HTML = ("a line that begins with an HTML tag. HTML can hide the lines after it from a reader, or show them as "
+            "something other than a table, so the gate does not read past it: write this file without HTML")
+FRONT_MATTER = ("a first line `---`, which some programs take for the start of a block of settings and do not show. "
+                "Begin the file with a heading or with text")
+
+def column(cell):
+    """A header cell as the name of a column: its letters, in lower case, with single spaces. Backticks, bold
+    and italic marks, colons, extra spaces and the like do not make it another name."""
+    return " ".join(re.sub(r"[^a-z]+", " ", cell.lower()).split())
+
+# What the gate takes from a cell it reads. Each has one exact form: a program that shows Markdown shows that form
+# as what is typed, and anything else in the cell (a star, an underscore, a remark, a space that is not a space)
+# may be shown as something else, so the cell is then not read as that name, verdict or fingerprint at all.
+SPAN = re.compile(r"(`+)([^`]+)\1(?!`)")                    # a code span: text between backticks, shown as typed
+VERDICT = re.compile(r"(\*\*|__|\*|_|`+|)(faithful(?:[ \t]+to[ \t]+a[ \t]+documented[ \t]+correction)?)(\.?)\1(\.?)", re.I)
+PRINT = re.compile(r"(`+|)([0-9a-f]{64})\1", re.I)
+BETWEEN_NAMES = re.compile(r"(?:[ \t,;]|<br[ \t]*/?>)+", re.I)
+
+def is_name(s):
+    """Whether `s` can be a Lean name: letters, digits, the other characters Lean takes in a name (`℘`, `ₙ`)
+    and `_ . ' ! ?`, with at least one that is none of these five, and nothing else (no space, no mark of Markdown). A
+    part written between `«` and `»` may hold any printing characters, and single spaces between them. (This only says the cell holds a name and nothing more. Which
+    claim it is, is settled by claims.txt: a name counts only if it is listed there, character for character.)"""
+    parts = re.findall(r"«([^«»]*)»", s)
+    rest = re.sub(r"«[^«»]*»", "x", s)
+    def shows(part):
+        return (bool(part) and all(ch == " " or (ch.isprintable() and not ch.isspace()) for ch in part)
+                and "`" not in part and "  " not in part and part == part.strip(" "))
+    def letter(ch):
+        return ch.isalnum() or (ch.isprintable() and id_rest(ch) and ch not in "_'!?")
+    return (any(letter(ch) for ch in rest) and all(letter(ch) or ch in "_.'!?" for ch in rest)
+            and all(shows(part) for part in parts))
+
+def name_in(cell):
+    """The Lean name in a `Lean name` cell of REVIEW.md: the cell is one code span holding one Lean name, and
+    nothing else. None for any other cell."""
+    m = SPAN.fullmatch(cell.strip(" \t"))
+    name = m.group(2).strip(" \t") if m else ""
+    return name if is_name(name) else None
+
+def verdict_in(cell):
+    """The verdict a cell gives: `faithful` or `faithful to a documented correction` when the cell says exactly
+    that (in any capitals, with or without one full stop, plain or in one pair of bold or italic marks or of
+    backticks around the whole of it); otherwise the cell as it is written, which is then neither."""
+    c = cell.strip(" \t")
+    m = VERDICT.fullmatch(c)
+    return " ".join(m.group(2).lower().split()) if m and not (m.group(3) and m.group(4)) else c.lower()
+
+def print_in(cell):
+    """The fingerprint a cell gives: 64 hex digits, plain or between backticks; otherwise the cell as written."""
+    c = cell.strip(" \t")
+    m = PRINT.fullmatch(c)
+    return m.group(2).lower() if m else c.lower()
+
+def names_in(cell):
+    """The Lean names in a `Lean name` cell of RESULTS.md, or None if the cell holds anything besides names.
+    Each name stands between backticks; commas, semicolons, spaces and `<br>` separate names; an empty cell,
+    or one of nothing but dashes, names nothing. Whatever else stands in the cell (a name without backticks, a
+    remark, a struck-out name) is something a reader of the page sees and the gate would otherwise pass over
+    or read differently, so the cell is not read at all."""
+    c = cell.strip(" \t")
+    if not c or re.fullmatch(r"[-–—]+", c):
+        return []
+    names, pos = [], 0
+    while pos < len(c):
+        m = SPAN.match(c, pos)
+        name = m.group(2).strip(" \t") if m else ""
+        if not is_name(name):
+            return None
+        names.append(name)
+        pos = m.end()
+        gap = BETWEEN_NAMES.match(c, pos)
+        if pos < len(c) and not gap:
+            return None
+        pos = gap.end() if gap else pos
+    return names
+
+def reviews(pdir):
+    """The review rows of sources/<paper>/REVIEW.md. The format is in the docstring at the top. The last row for a
+    name counts. Anything that may be a row and cannot be read as one makes the whole file unreadable: the gate
+    cannot know which statement it is about. So does a row for a name that is not a claim of the paper."""
+    rows, bad = Reviews(), []
+    f = pdir / "REVIEW.md"
+    found, stray = tables(f.read_text(errors="replace")) if f.is_file() else ([], [])
+    listed = set(claim_names(pdir)) if found and (pdir / "claims.txt").is_file() else set()
+    squeezed = [k.replace(" ", "") for k in REVIEW_COLUMNS]
+    for t in found:
+        heads = [column(c) for c in t.head]
+        have = [k for k in REVIEW_COLUMNS if k in heads]
+        near = [c for c in heads if c not in REVIEW_COLUMNS and any(k in c.replace(" ", "") for k in squeezed)]
+        if near:
+            bad.append((t.line, "a table with a column named `{}`, which has the name of one of the review columns "
+                                "(`Lean name`, `Verdict`, `Fingerprint`) in it: the gate cannot tell whether the table "
+                                "is meant as reviews. In a table of reviews name the three columns exactly so; give "
+                                "any other column, and any other table, names without these words".format(
+                                    next(c.strip(" \t") for c in t.head if column(c) == near[0]))))
+            continue
+        if 0 < len(have) < len(REVIEW_COLUMNS):
+            bad.append((t.line, "a table with some, but not all, of the columns `Lean name`, `Verdict` and `Fingerprint`: "
+                                "the gate cannot read its rows as reviews. Name the three columns exactly so"))
+            continue
+        if not have:
+            continue                                                 # some other table: not the gate's business
+        if any(heads.count(k) > 1 for k in REVIEW_COLUMNS):
+            bad.append((t.line, "a table with two columns of the same name among `Lean name`, `Verdict` and "
+                                "`Fingerprint`: the gate cannot tell which of them counts"))
+            continue
+        cols = [heads.index(k) for k in REVIEW_COLUMNS]
+        for i, raw in t.rows:
+            if len(raw) <= max(cols):
+                bad.append((i, CELL_COUNT))
+                continue
+            name = name_in(raw[cols[0]])
+            if name is None:
+                bad.append((i, "a row whose `Lean name` cell is not one Lean name between backticks, so that the gate "
+                               "cannot tell which statement the row is about. Write the full Lean name between "
+                               "backticks, and nothing else in the cell; each statement has a row of its own"))
+            elif name not in listed:
+                # A row under another spelling of a claim (`P.«x»` for `P.x`), or for a claim that was renamed,
+                # is a row a reader takes to be about that claim; the gate cannot tell, so it does not pass it over.
+                bad.append((i, f"a row for `{name}`, which claims.txt does not list. Every row is about a claim, "
+                               "under exactly the name claims.txt gives it: if the claim is listed under another "
+                               "spelling, use that one; if it was renamed or taken out, take its rows out too (git "
+                               "keeps them)"))
+            else:
+                rows[name] = (verdict_in(raw[cols[1]]), print_in(raw[cols[2]]))
+    bad += stray
+    rows.unreadable = min(bad) if bad else None
+    return rows
+
+def unreviewed(name, fact, rows, where="REVIEW.md"):
+    """None if `name` has a review row that allows freezing its current statement; otherwise why not."""
+    fp = reviewed_as(fact)
+    if getattr(rows, "unreadable", None):
+        return ("{}, line {}: {}. Until that is put right the gate relies on no row of the file".format(where, *rows.unreadable))
+    if name not in rows:
+        return (f"no row for it in {where}. After the independent review (docs/3-statements.md) the row is: "
+                f"| `{name}` | Faithful | `{fp}` |")
+    verdict, seen = rows[name]
+    if verdict not in FAITHFUL:
+        return (f"its row in {where} says \"{verdict}\"; only Faithful or Faithful to a documented correction can be "
+                "frozen. Fix the statement, have it reviewed again, and record the new row"
+                + (" (if the reviewer's verdict was one of those two, write it in the cell with nothing added)"
+                   if "faithful" in verdict else ""))
+    if not re.fullmatch(r"[0-9a-f]{64}", seen):
+        return (f"its row in {where} has no fingerprint the gate can read ("
+                + (f"the cell holds \"{seen[:24]}{'…' if len(seen) > 24 else ''}\"" if seen else "the cell is empty")
+                + "): it holds the 64 characters that --fingerprint printed for the version the reviewer saw, plain or "
+                f"between backticks, and nothing else. The statement as it is now has {fp}")
+    if seen != fp:
+        return (f"its row in {where} is for another version: the statement, or a definition it depends on, has "
+                f"changed since that review (row {seen[:12]}…, now {fp[:12]}…). Have the current version "
+                f"reviewed, then record its fingerprint: {fp}")
+    return None
+
+# --- every paper at once: the progress page and the finish checklist ---------------------------------------------
+
+def claim_names(pdir):
+    """The names in claims.txt, in order: one per line, blank lines and lines beginning with `#` skipped. A
+    name listed twice stops the gate: counting it twice is how copies of one claim look like several results."""
+    lines = [l.strip() for l in (pdir / "claims.txt").read_text(encoding="utf-8-sig", errors="replace").splitlines()]
+    names = [l for l in lines if l and not l.startswith("#")]
+    twice = sorted({n for n in names if names.count(n) > 1}) if len(set(names)) < len(names) else []
+    if twice:
+        sys.exit(f"sources/{pdir.name}/claims.txt lists a claim more than once: {', '.join(twice[:10])}"
+                 + (" …" if len(twice) > 10 else "") + ". Each claim is listed once; remove the repeated lines.")
+    return names
+
+def loose(line):
+    """Whether a line of running text has a bar that may be meant to divide cells: a `|` that is not written
+    `\\|` and does not stand in a code span (between backticks). Lean text is full of bars, and in running text
+    backticks are how they are written. (Inside a table that is different: see `split`.)"""
+    i, n = 0, len(line)
+    while i < n:
+        c = line[i]
+        if c == "\\":
+            j = i
+            while j < n and line[j] == "\\":
+                j += 1
+            if line[j:j + 1] == "|" and j - i > 1:          # after two backslashes or more the gate is not sure:
+                return True                                 # the line is looked at, and `split` reports it
+            # `\|` is a bar that is text, and `\`` a backtick that opens no code span.
+            i = j + 1 if line[j:j + 1] == "|" or (line[j:j + 1] == "`" and (j - i) % 2) else j
+        elif c == "`":
+            j = i
+            while j < n and line[j] == "`":
+                j += 1
+            close = next((m for m in re.finditer(r"`+", line[j:]) if len(m.group()) == j - i), None)
+            i = j + close.end() if close else j             # a run of backticks that is never closed is just text
+        elif c == "|":
+            return True
+        else:
+            i += 1
+    return False
+
+def split(line):
+    """A line of a table, divided at its bars: (pieces, sure). Every `|` divides, between backticks too, as
+    in the programs that show Markdown tables; only `\\|` is a bar that is text. `sure` is False when a bar
+    follows two or more backslashes, which those programs do not all read alike."""
+    parts, cur, i, n, sure = [], [], 0, len(line), True
+    while i < n:
+        c = line[i]
+        if c == "\\":
+            j = i
+            while j < n and line[j] == "\\":
+                j += 1
+            if line[j:j + 1] == "|":
+                sure = sure and j - i == 1
+                cur.append(line[i:j - 1] + "|"); i = j + 1
+            else:
+                cur.append(line[i:j]); i = j
+        elif c == "|":
+            parts.append("".join(cur)); cur = []; i += 1
+        else:
+            cur.append(c); i += 1
+    parts.append("".join(cur))
+    return parts, sure
+
+def cells(line):
+    """The cells of a table line that begins and ends with `|`, or None if it does not begin and end so."""
+    parts, _ = split(line.rstrip(" \t"))
+    if len(parts) < 3 or parts[0] or parts[-1]:
+        return None
+    return [c.strip(" \t") for c in parts[1:-1]]
+
+DASHES = re.compile(r":?-+:?")
+LEAD = re.compile(r"(?:[ \t>]|[-*+][ \t]|\d{1,9}[.)][ \t])*")       # spaces, quotation marks and list marks before a line's text
+TAG = re.compile(r"<(?:[A-Za-z][A-Za-z0-9-]*(?=[ \t/>]|$)|[/!?])")
+
+def tables(text):
+    """The Markdown tables of a file, and everything in it that the gate cannot be sure how to read:
+    (tables, problems), where `problems` is a sorted list of (line, what is wrong there). Each table has
+    `line` (of its header), `head` (the header's cells) and `rows`, a list of (line, cells).
+
+    Markdown is read differently by different programs, and the gate must not count a row that a reader of
+    the page does not see as one, nor pass over a row that the reader does see. So it reads one strict form,
+    on which those programs agree, and reports everything else that could be, hide or disguise a table:
+
+    - A table is a header line, directly under it a line of dashes, then its rows. Every one of these lines
+      starts at the very beginning of its line and begins and ends with `|`; the header, the line of dashes and
+      every row have the same number of cells; there is an empty line (or the start of the file) before the
+      header and an empty line (or the end of the file) after the last row. Inside a table every `|` divides
+      cells, between backticks too; a bar that is text is written `\\|`.
+    - Any other line with a `|` is a problem, unless the bar is written `\\|` or stands between backticks.
+    - A fenced code block is not read: a table inside one is not a table. Its fence starts at the very
+      beginning of a line; a fence anywhere else (in a list, in a quotation, after spaces), three backticks
+      with more backticks after them on the line, and a fence that is never closed are problems.
+    - An HTML comment is not read either, if it starts at the very beginning of a line and nothing follows its
+      `-->`. `<!--` anywhere else, a comment that is never closed, and a line that begins with any other HTML
+      tag are problems: HTML can hide what follows it, or stop it from being shown as a table.
+    - A second line of dashes inside a table is a problem: it is what two tables with no empty line between
+      them look like."""
+    lines = re.split(r"\r\n|\r|\n", text[1:] if text.startswith("\ufeff") else text)
+    n, problems = len(lines), []
+    shown, i = list(lines), 0                       # None for the lines of code blocks and comments
+    if lines[0].rstrip() == "---":
+        problems.append((1, FRONT_MATTER))
+    while i < n:
+        line = lines[i]
+        lead = LEAD.match(line).end()
+        rest = line[lead:]
+        if rest.startswith(("```", "~~~")):
+            mark = re.match(r"`+|~+", rest).group()
+            if lead or (mark[0] == "`" and "`" in rest[len(mark):]):
+                problems.append((i + 1, FENCE_FORM))                # and the line is read as ordinary text
+            else:
+                close = re.compile(r"( *)" + re.escape(mark[0]) + "{%d,}[ \t]*" % len(mark))
+                j, m = i + 1, None
+                while j < n:
+                    m = close.fullmatch(lines[j])
+                    if m and len(m.group(1)) <= 3:                  # deeper in than that, it is a line of the code
+                        break
+                    j, m = j + 1, None
+                if m is None:
+                    problems.append((i + 1, UNCLOSED_FENCE))        # and its lines are then read as ordinary text
+                else:
+                    if m.group(1):
+                        problems.append((j + 1, FENCE_FORM))
+                    shown[i:j + 1] = [None] * (j + 1 - i)
+                    i = j
+        elif line.startswith(("<!-->", "<!--->")):                  # a whole comment for some programs, an open one for others
+            problems.append((i + 1, COMMENT_FORM))
+        elif line.startswith("<!--"):
+            j, e = i, line.find("-->", 4)
+            while e < 0 and j + 1 < n:
+                j += 1
+                e = lines[j].find("-->")
+            if e < 0:
+                problems.append((i + 1, UNCLOSED_COMMENT))          # and its lines are then read as ordinary text
+                shown[i] = ""
+            else:
+                if lines[j][e + 3:].strip():
+                    problems.append((j + 1, COMMENT_FORM))
+                shown[i:j + 1] = [None] * (j + 1 - i)
+                i = j
+        elif "<!--" in line:
+            problems.append((i + 1, COMMENT_FORM))
+        elif TAG.match(rest):
+            problems.append((i + 1, RAW_HTML))
+        i += 1
+    empty = lambda k: k < 0 or k >= n or (shown[k] is not None and not shown[k].strip(" \t"))
+    def dashes(l):
+        """Whether a line is meant as the line of dashes under a header (its form is then checked by `read`)."""
+        if l is None or not loose(l):
+            return False
+        l = l.strip(" \t")
+        l = l[1:] if l.startswith("|") else l
+        l = l[:-1] if l.endswith("|") and not l.endswith("\\|") else l
+        return all(DASHES.fullmatch(c.strip(" \t")) for c in split(l)[0])
+    def read(k):
+        """The cells of table line k, with what is wrong with its form reported."""
+        line = shown[k]
+        if not line.startswith("|"):
+            problems.append((k + 1, INDENTED if line[LEAD.match(line).end():].startswith("|") else OUTER_BARS))
+        elif not split(line)[1]:
+            problems.append((k + 1, TWO_BACKSLASHES))
+        elif cells(line) is None:
+            problems.append((k + 1, OUTER_BARS))
+        else:
+            return cells(line)
+        return None
+    found, i = [], 0
+    while i < n:
+        line = shown[i]
+        if line is None or not loose(line):                         # (an empty line, or text without a bar)
+            i += 1
+            continue
+        if dashes(line) or not (i + 1 < n and dashes(shown[i + 1])):
+            problems.append((i + 1, NO_TABLE))
+            i += 1
+            continue
+        if not empty(i - 1):
+            problems.append((i + 1, BEFORE_TABLE))
+        head, under = read(i), read(i + 1)
+        t = types.SimpleNamespace(line=i + 1, head=head or [], rows=[])
+        if under is not None and not all(DASHES.fullmatch(c) for c in under):
+            problems.append((i + 2, HEAD_COUNT))
+        elif head is not None and under is not None and len(head) != len(under):
+            problems.append((i + 2, HEAD_COUNT))
+        i += 2
+        while i < n and shown[i] is not None and (loose(shown[i]) or shown[i].lstrip().startswith("|")):
+            if dashes(shown[i]):
+                problems.append((i + 1, SECOND_RULE))
+            else:
+                row = read(i)
+                if row is not None and head is not None and len(row) != len(head):
+                    problems.append((i + 1, CELL_COUNT))
+                elif row is not None:
+                    t.rows.append((i + 1, row))
+            i += 1
+        if not empty(i):
+            problems.append((i + 1, AFTER_TABLE))
+        found.append(t)
+    return found, sorted(set(problems))
+
+# What leaves a row of RESULTS.md out of the count: its Notes are, or begin with, one of these two markers and a
+# colon (`no claim: notation`, `**Cited background**: [3]`, `No claim.`). Anything else that begins with the
+# words is a sentence about a result and no marker: `No claims are weakened here`, `No claim of optimality is
+# made`, `Cited background, but the proof here is new`.
+EXEMPT = re.compile(r"(?:no claim|cited background)_{0,2}(?::|\.?$)")
+
+def results(pdir):
+    """The paper's results, from sources/<paper>/RESULTS.md: (rows, error). Each row is a dict with `label`
+    (what the row calls the result), `names` (the Lean names in its `Lean name` cell; none, and `odd`, when
+    the cell holds something besides names), `notes` (its `Notes`
+    cell, in lower case without backticks and stars), `exempt` (the notes begin with the marker `no claim:` or
+    `cited background:`, and the name cell could be read) and `near` (they begin with those words, but not as
+    a marker). The format is in the docstring at the top. `error` says, in words, why the file cannot be
+    read, and is None when it can; then there are no rows."""
+    f, where = pdir / "RESULTS.md", f"sources/{pdir.name}/RESULTS.md"
+    advice = "(the form is in docs/2-workflow.md)"
+    if not f.is_file():
+        return [], f"{where} is missing: the paper's results are counted by its rows {advice}"
+    found, stray = tables(f.read_text(errors="replace"))
+    rows, bad = [], [(i, what + (": the gate will not pass over what may be a result" if what is NO_TABLE else ""))
+                     for i, what in stray]
+    for t in found:
+        heads = [column(c) for c in t.head]
+        if "lean name" not in heads or "notes" not in heads:
+            bad.append((t.line, "a table without the columns `Lean name` and `Notes`, which the gate cannot read as "
+                                "results; keep only tables of results in this file"))
+            continue
+        if any(heads.count(k) > 1 for k in ("lean name", "notes", "result")):
+            bad.append((t.line, "a table with two columns of the same name among `Result`, `Lean name` and `Notes`: "
+                                "the gate cannot tell which of them counts"))
+            continue
+        more = [c.strip(" \t") for c in t.head if column(c) != "lean name" and "leanname" in column(c).replace(" ", "")]
+        if more:
+            bad.append((t.line, f"a table with a second column for Lean names (`{more[0]}`), which the gate would not "
+                                "read: put every Lean name of a row in its `Lean name` cell"))
+            continue
+        name_at, notes_at, label_at = heads.index("lean name"), heads.index("notes"), heads.index("result") if "result" in heads else None
+        for i, raw in t.rows:
+            if len(raw) <= max(name_at, notes_at):
+                bad.append((i, CELL_COUNT))
+                continue
+            plain = [c.strip(" \t`*_") for c in raw]                 # for the row's label, which only says which row is meant
+            notes = " ".join(re.sub(r"[`*]", "", raw[notes_at]).lower().split()).strip("_ ")
+            names = names_in(raw[name_at])
+            label = plain[label_at] if label_at is not None and len(plain) > label_at else next((c for k, c in enumerate(plain) if k != name_at and c), "")
+            rows.append({"label": label or f"the row at line {i}", "names": names or [], "odd": names is None, "line": i,
+                         "notes": notes, "exempt": bool(EXEMPT.match(notes)) and names is not None,
+                         "near": notes.startswith(("no claim", "cited background")) and not EXEMPT.match(notes)})
+    if bad:
+        i, what = min(bad)
+        return [], f"{where}, line {i}: {what} {advice}"
+    if not found:
+        return [], f"{where} has no table of results: no table with the columns `Lean name` and `Notes` {advice}"
+    return rows, None
+
+def restates(row, earlier):
+    """Whether a row that names a claim again says which earlier row it restates: its Notes begin with `same as`
+    and then the label of that row (its `Result` cell) or the Lean name they share. `earlier` has, for each
+    claim the row repeats, the row that named it first. Capital letters, backticks and stars do not matter;
+    after the label or name the notes may go on, but not with more of a word or number (`same as Lemma 1` does
+    not restate Lemma 10)."""
+    if not row["notes"].startswith("same as "):
+        return False
+    rest = row["notes"][len("same as "):]
+    def said(target):
+        target = " ".join(re.sub(r"[`*]", "", target).lower().split())
+        tail = rest[len(target):]
+        return bool(target) and rest.startswith(target) and not re.match(r"[\w']|\.\w", tail)
+    return all(said(first["label"]) or said(n) for n, first in earlier.items())
+
+def read_lock(pdir):
+    """claims.lock.json: `claims`, the entry of each frozen claim, and `nodes`, the definitions under them (only
+    nodes that hash to their own key are kept: they are an aid for saying WHICH definition changed; whether
+    anything changed is decided by the claim's entry alone)."""
+    f = pdir / "claims.lock.json"
+    try:
+        raw = json.loads(f.read_text()) if f.exists() else {}
+    except ValueError:
+        raw = None
+    if not isinstance(raw, dict):
+        sys.exit(f"{f.relative_to(ROOT)} cannot be read. It is written only by --freeze: restore it from git.")
+    if set(raw) <= {"claims", "definitions"} and all(isinstance(v, dict) for v in raw.values()):
+        claims, nodes = raw.get("claims", {}), raw.get("definitions", {})
+    else:
+        claims, nodes = raw, {}                 # an older format: one value per claim, straight at the top
+    ok = lambda v: isinstance(v, dict) and set(v) == {"parts", "uses"} and hashes(v["parts"]) and hashes(v["uses"])
+    return types.SimpleNamespace(claims=claims, nodes={k: v for k, v in nodes.items() if ok(v) and fingerprint(v) == k})
+
+def write_lock(pdir, lock, F):
+    """Write claims.lock.json, one line per claim and per definition. The definitions kept are the ones under
+    some frozen claim; they come from the present state of the project (`F`) or from the lock as it was."""
+    keep, queue = {}, [h for e in lock.claims.values() if frozen(e) for h in e["depends"].values()]
+    while queue:
+        k = queue.pop()
+        node = F.nodes.get(k) or lock.nodes.get(k)
+        if node and k not in keep:
+            keep[k] = node; queue.extend(node["uses"].values())
+    rows = lambda d, keys: ",\n".join(f"  {json.dumps(k)}: {json.dumps(d[k], sort_keys=True)}" for k in keys)
+    (pdir / "claims.lock.json").write_text(
+        '{\n "claims": {\n' + rows(lock.claims, sorted(lock.claims)) + '\n },\n "definitions": {\n'
+        + rows(keep, sorted(keep, key=lambda k: (sorted(keep[k]["parts"]), k))) + "\n }\n}\n")
+
+def survey(cache=True, decls=False):
+    """The whole project: what Lean says, the project's problems, and every paper with the status of each claim
+    and of each row of its RESULTS.md. With cache=False (the final check) nothing is taken from an earlier run
+    or from a record: every module is replayed again, and every proof is followed for axioms, in Mathlib too.
+
+    For a paper `P`: `status` has (word, note) for each claim; `rows` are the rows of RESULTS.md that need a
+    claim, each with `why`, the reason it is not done (None when it is: every Lean name in the row is a claim
+    that reads PROVED or DEFINED), and with `reviewed` and `written` (every name in the row is a claim that is
+    reviewed and frozen; that exists in Lean); `table` says why RESULTS.md cannot be read, if it cannot;
+    `repeat` says, for a row that names a claim an earlier row already names without saying `same as`, what is
+    wrong (such a row counts for nothing); `unmatched` are the claims no counted row names; `loose` are the claims that
+    are neither PROVED nor DEFINED and that no counted row names (as "Name (STATUS)"). The three counts on the
+    progress page are counts of rows."""
+    dirs = [f.parent for f in sorted((ROOT / "sources").glob("*/claims.txt"))]
+    names = {d: claim_names(d) for d in dirs}
+    F = facts([n for d in dirs for n in names[d]], decls=decls, thorough=not cache, sweep=True)
+    S = types.SimpleNamespace(facts=F, problems=problems(F, cache), papers=[])
+    for d in dirs:
+        lock, rows = read_lock(d), reviews(d)
+        P = types.SimpleNamespace(id=d.name, dir=d, names=names[d], reviews=rows,
+                                  status={n: status(F, lock, n, S.problems, rows) for n in names[d]})
+        P.done = [n for n in P.names if P.status[n][0] in ("PROVED", "DEFINED")]
+        # Reviewed and frozen: frozen, unchanged since, and the review row for exactly that statement is on file.
+        P.reviewed = [n for n in P.names if F.claims[n] and frozen(lock.claims.get(n)) == F.claims[n]["print"]
+                      and not unreviewed(n, F.claims[n], rows)]
+        P.frozen = [n for n in P.names if F.claims[n] and frozen(lock.claims.get(n))]
+        listed, P.table = results(d)
+        P.rows = [r for r in listed if not r["exempt"]]
+        first = {}                                  # for each claim, the first row that names it
+        for r in P.rows:
+            stray = [n for n in r["names"] if n not in P.status]
+            short = [n for n in r["names"] if n in P.status and n not in P.done]
+            again = {n: first[n] for n in r["names"] if n in first}
+            r["repeat"] = None
+            if again and (len({id(row) for row in again.values()}) > 1 or not restates(r, again)):
+                labels = sorted({row["label"] for row in again.values()})
+                if len({id(row) for row in again.values()}) > 1:
+                    lines = sorted({row["line"] for row in again.values()})
+                    r["repeat"] = ("it names claims of more than one earlier row (" + ", ".join(labels) + "; lines "
+                                   + ", ".join(map(str, lines)) + " of RESULTS.md), and one row "
+                                   "cannot restate two results: give it a claim of its own that states what it says, or "
+                                   "split it into one row for each result it restates")
+                else:
+                    n, label = next((n, row["label"]) for n, row in again.items())
+                    r["repeat"] = (f"{n} is already the claim of {label}: if this row restates that result, begin its "
+                                   f"Notes with `same as {label}`; if not, it needs a claim of its own")
+            for n in r["names"]:
+                first.setdefault(n, r)
+            marker = (" (to leave a row out of the count, begin its Notes with `no claim:` or `cited background:`)"
+                      if r["near"] else "")
+            r["why"] = ("its `Lean name` cell holds more than Lean names: write only the names there, each between "
+                        "backticks, with commas between them, and put anything else in Notes" if r["odd"]
+                        else "no Lean name" + marker if not r["names"]
+                        else f"{stray[0]} is not listed in claims.txt" + marker if stray
+                        else f"{short[0]} is {P.status[short[0]][0]}" if short else r["repeat"])
+            r["reviewed"] = bool(r["names"]) and not r["repeat"] and all(n in P.reviewed for n in r["names"])
+            # Written in Lean: every name is a claim of THIS paper and a declaration (a name that is a claim of
+            # another paper says nothing about this one).
+            r["written"] = bool(r["names"]) and not r["repeat"] and all(n in P.status and F.claims.get(n) for n in r["names"])
+        P.total = len(P.rows)
+        P.counts = tuple(sum(1 for r in P.rows if ok(r)) for ok in (lambda r: not r["why"], lambda r: r["reviewed"], lambda r: r["written"]))
+        counted = {n for r in P.rows for n in r["names"]}
+        P.unmatched = [n for n in P.names if n not in counted] if not P.table else []
+        P.loose = [f"{n} ({P.status[n][0]})" for n in P.names if n not in P.done and n not in counted]
+        S.papers.append(P)
+    return S
+
+def written(path):
+    return path.is_file() and path.read_text(errors="replace").strip() != ""
+
+def example(path):
+    """Whether a file or module belongs to the template's own example, which ships with a `sorry` on purpose and
+    has to be deleted anyway."""
+    return re.split(r"[./\\]", str(path))[:2] == ["Papers", "Example"]
+
+DECLARES = re.compile(ALONE("(?:example|theorem|lemma|def|instance|abbrev)") + r"(?=\s*\S)")
+
+def has_test(text):
+    """Whether the text of a Sanity.lean declares anything: an `example`, `theorem`, `lemma`, `def`, `instance`
+    or `abbrev`, outside comments and strings, whatever stands before it (`private`, `noncomputable`,
+    `@[simp]`, `open X in`, a doc comment). The keyword must be followed by something, and does not count
+    inside brackets (`attribute [local instance] foo`) or after `deriving`: those declare no test."""
+    code = lex(text, strings=False)[0]
+    for m in DECLARES.finditer(code):
+        before = code[max(m.start() - 300, 0):m.start()].rstrip()
+        if not (before.endswith("deriving") or re.search(r"\[[^\]]*$", before)):
+            return True
+    return False
+
+def tally(problems):
+    """How many problems of each kind, in the order they are listed: `2 AXIOM, 1 UNSAFE`."""
+    words = [line.split(" ", 1)[0] for line in problems]
+    return ", ".join(f"{words.count(w)} {w}" for w in dict.fromkeys(words))
+
+def sorries_left():
+    """How often the words `sorry` and `admit` stand in the text of Library/ and Papers/ (comments and strings
+    ignored). A finished project has none, including in second proofs and side work that no claim depends on."""
+    n = 0
+    for f in sources("Library", "Papers"):
+        raw = f.read_text(errors="replace")
+        if ("sorry" in raw or "admit" in raw) and not example(f.relative_to(ROOT)):
+            n += len(re.findall(r"\b(?:sorry|admit)\b", lex(raw, strings=False)[0]))
+    return n
+
+def blocking_issues():
+    """Open issues that question a statement, a definition or the paper. Proofs being finished is not enough
+    while one of these is open."""
+    out = []
+    for f in sorted((ROOT / "issues" / "open").glob("*.md")):
+        head = f.read_text(errors="replace")[:1500].lower()
+        m = re.search(r"^- kind:(.*)$", head, flags=re.M)
+        kind = m.group(1) if m else head
+        if any(k in kind for k in ("statement", "definition", "faithful", "false", "vacuous", "paper error", "review")):
+            out.append(f.name)
+    return out
+
+def unfinished(S):
+    """Why the work is not finished yet, as a list of reasons; empty when it is. This is the part of the list
+    under "Done" in docs/9-finishing.md that a program can check. A file counts as written only if it has
+    something in it."""
+    why, F = [], S.facts
+    some = lambda items, k=5: ", ".join(items[:k]) + (" …" if len(items) > k else "")
+    if S.problems:
+        why.append(f"{len(S.problems)} problem(s) reported by the gate: {tally(S.problems)} (each is listed with what to "
+                   "do about it; nothing counts as proved until they are gone)")
+    papers = [P for P in S.papers if P.id != "example"]
+    if not papers:
+        why.append("no paper has its results listed yet (sources/<id>/claims.txt)")
+    sanity = {d.name for d in (ROOT / "Papers").glob("*") if d.is_dir()}
+    for P in papers:
+        if P.table:
+            why.append(f"paper {P.id}: {P.table}")
+        elif not (P.total > 0 and P.counts[0] == P.total):
+            left = [f"{r['label']} ({r['why']})" for r in P.rows if r["why"]]
+            why.append(f"paper {P.id}: {P.counts[0]} of {P.total} results proved (the rows of RESULTS.md that need a "
+                       f"claim)" + ("; not done: " + some(left, 6) if left else ""))
+        # Every claim, whether or not a row names it: none may be other than PROVED or DEFINED. (Those that a
+        # counted row names are in the line above, under their row.)
+        if P.loose:
+            why.append(f"paper {P.id}: {len(P.loose)} claim(s) of claims.txt that are not PROVED or DEFINED: " + some(P.loose, 8))
+        if P.unmatched:
+            why.append(f"paper {P.id}: {len(P.unmatched)} claim(s) of claims.txt that no row of RESULTS.md names: "
+                       + some(P.unmatched, 8) + ". Every claim must be accounted for by a row: write its name in the `Lean "
+                       "name` cell of the result it states (a row marked `no claim` or `cited background` is left out "
+                       "of the count and accounts for no claim), or take it out of claims.txt if it is not a result of "
+                       "the paper")
+        gap = [n for n in P.frozen if n not in P.reviewed and P.status[n][0] != "CHANGED"]
+        if P.reviews.unreadable:
+            why.append("paper {}: sources/{}/REVIEW.md, line {}: {}. Until that is put right no statement counts as "
+                       "reviewed".format(P.id, P.id, *P.reviews.unreadable))
+        elif gap:
+            why.append(f"paper {P.id}: {len(gap)} frozen claim(s) with no review row for the frozen statement in "
+                       f"REVIEW.md (Faithful, with the fingerprint from --fingerprint): " + some(gap))
+        if not written(P.dir / "FINAL-REVIEW.md"):
+            why.append(f"paper {P.id}: no final review on file (sources/{P.id}/FINAL-REVIEW.md)")
+        if not any(written(f) for f in (P.dir / "second-opinion").rglob("*")):
+            why.append(f"paper {P.id}: no skeptical-referee report on file (sources/{P.id}/second-opinion/)")
+        # The paper's tests live in Papers/<Name>/Sanity.lean, where <Name> is where its claims are declared
+        # (Papers/<Name>/… or the single file Papers/<Name>.lean).
+        for n in P.names:
+            module = (F.claims[n] or {}).get("module", "Papers.?").split(".")
+            if module[0] == "Papers" and len(module) > 1:
+                sanity.add(module[1])
+            else:
+                why.append(f"paper {P.id}: the claim {n} is declared in {'.'.join(module)}, not under Papers/, so the "
+                           "gate cannot tell which Sanity.lean tests its definitions; state the paper's results "
+                           "under Papers/<Name>/")
+    if (ROOT / "Papers" / "Example").exists() or (ROOT / "sources" / "example").exists():
+        why.append("the template's example is still here (delete Papers/Example and sources/example)")
+    for name in sorted(sanity - {"Example", "?"}):
+        f = ROOT / "Papers" / name / "Sanity.lean"
+        # (A Sanity.lean that is there is part of the build: `facts` stops if any file under Papers/ is not compiled.)
+        if not (f.is_file() and has_test(f.read_text(errors="replace"))):
+            why.append(f"Papers/{name}/Sanity.lean, the tests of the definitions, is missing or has no test in it: the gate "
+                       "looks there for at least one `example`, `theorem`, `lemma`, `def`, `instance` or `abbrev` outside "
+                       "comments and strings (modifiers and attributes before it are fine)")
+        elif not any((m == f"Papers.{name}" or m.startswith(f"Papers.{name}.")) and m in F.modules
+                     for m in F.modules.get(f"Papers.{name}.Sanity", ())):
+            why.append(f"Papers/{name}/Sanity.lean imports no file of Papers/{name}/, so it cannot be testing the paper's "
+                       "definitions: import the files that state them and test those")
+    issues = blocking_issues()
+    if issues:
+        why.append(f"{len(issues)} open issue(s) about a statement, a definition or the paper")
+    missing = [f for f in PAGES if not written(ROOT / f)]
+    if missing:
+        why.append("pages for the mathematician not yet written: " + ", ".join(missing))
+    # Nothing unproved anywhere, decided three ways: from Lean's environment (every declaration compiled from
+    # the project), from the build's warnings (an `example` leaves no declaration behind), and from the text.
+    resting = sorted({n for n, m, axioms in F.rest if "sorryAx" in axioms and not example(m)})
+    if resting:
+        why.append(f"{len(resting)} declaration(s) of this project still rest on `sorry`: " + some(resting, 8))
+    tops = tuple(top + os.sep for top in SCANNED)
+    warned = [f"{p}:{l}" for p, l in F.warned if p.startswith(tops) and not example(p)]
+    if warned:
+        why.append(f"the build reports `sorry` in {len(warned)} place(s): " + some(warned, 8))
+    n = sorries_left()
+    if n:
+        why.append(f"{n} `sorry` or `admit` left in the text of Library/ or Papers/")
+    return why
+
+# --- commands ---------------------------------------------------------------------------------------------------
+
+def todo():
+    """Every declaration in Library/ and Papers/ whose own proof contains `sorry`, split into READY and WAITING."""
+    rows = [(n, m, w) for n, m, w in facts([], todo=True).todo if m.split(".")[0] in ("Library", "Papers")]
+    ready = sorted((m, n) for n, m, w in rows if not w)
+    waiting = sorted((m, n, w) for n, m, w in rows if w)
+    for m, n in ready:
+        print(f"READY    {n}   ({m})")
+    for m, n, w in waiting:
+        print(f"WAITING  {n}   ({m}; its statement mentions unproved: {', '.join(w)})")
+    print(f"\n{len(ready)} ready, {len(waiting)} waiting")
+
+def freeze(pdir, F, chosen, again):
+    """Record the fingerprints of `chosen` in claims.lock.json. Each needs a review row for exactly its current
+    statement; an entry that is already there and differs is replaced only with `again` (--refreeze)."""
+    lock, rows, refused, done = read_lock(pdir), reviews(pdir), 0, 0
+    where = f"sources/{pdir.name}/REVIEW.md"
+    for n in chosen:
+        fact, was = F.claims.get(n), frozen(lock.claims.get(n))
+        if fact is None:
+            why = "not a claim: it must be listed in claims.txt, spelled in full, and be a declaration in the project"
+        elif was == fact["print"]:
+            print(f"already frozen, unchanged: {n}")
+            continue
+        elif was and not again:
+            why = (f"already frozen, and it differs from what was frozen: {difference(was, lock, fact['print'], F)}. A frozen "
+                   "statement is not edited: restore it. If this is a correction that has been reviewed again, "
+                   f"record why in NOTES.md and use --refreeze {n}")
+        else:
+            why = unreviewed(n, fact, rows, where)
+        if why:
+            print(f"REFUSED      {n}   ({why})")
+            refused += 1
+        else:
+            lock.claims[n], done = fact["print"], done + 1
+            print(f"re-froze {n} (its statement had changed; record why in NOTES.md)" if was else f"froze {n}")
+    if done:
+        write_lock(pdir, lock, F)
+    elif not chosen:
+        print("nothing to freeze: every claim is frozen already")
+    sys.exit(1 if refused else 0)
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter, usage=argparse.SUPPRESS)
+    ap.add_argument("paper", nargs="?", help="the folder name under sources/")
+    act = ap.add_mutually_exclusive_group()
+    act.add_argument("--fingerprint", nargs="*", metavar="NAME")
+    act.add_argument("--freeze", nargs="+", metavar="NAME")
+    act.add_argument("--refreeze", nargs="+", metavar="NAME")
+    act.add_argument("--freeze-all", action="store_true")
+    act.add_argument("--todo", action="store_true")
+    act.add_argument("--status", action="store_true")
+    a = ap.parse_args()
+    if a.todo:
+        return todo()
+    if a.status:
+        S = survey(cache=False)
+        why = unfinished(S)
+        print("Not finished yet:\n" + "\n".join("  - " + w for w in why) if why else
+              "Finished: every result of every paper is proved, the reviews are on file and the pages are written.")
+        if S.problems:
+            print("\nThe problems reported by the gate:\n" + "\n".join(S.problems))
+        sys.exit(1 if why else 0)
+    if not a.paper:
+        sys.exit(__doc__)
+    pdir = ROOT / "sources" / a.paper
+    if not (pdir / "claims.txt").exists():
+        sys.exit(f"No sources/{a.paper}/claims.txt. List the paper's results there, one Lean name per line.")
+    names, lock = claim_names(pdir), read_lock(pdir)
+    F = facts(names)
+    if a.fingerprint is not None:
+        for n in a.fingerprint or names:
+            fact = F.claims.get(n)
+            print(f"{reviewed_as(fact) if fact else 'MISSING (no such claim in claims.txt and in Lean)':<64}  {n}")
+        sys.exit(0 if all(F.claims.get(n) for n in a.fingerprint or names) else 1)
+    if a.freeze or a.refreeze or a.freeze_all:
+        chosen = a.freeze or a.refreeze or [n for n in names if not frozen(lock.claims.get(n))]
+        return freeze(pdir, F, chosen, again=bool(a.refreeze))
+
+    bad, rows = problems(F), reviews(pdir)
+    for line in bad:
+        print(line)
+    counts = {}
+    for n in names:
+        word, note = status(F, lock, n, bad, rows)
+        counts[word] = counts.get(word, 0) + 1
+        print(f"{word:<12} {n}" + (f"   ({note})" if note else ""))
+    unsigned = sum(1 for n in names if not frozen(lock.claims.get(n)))
+    print(f"\n{a.paper}: " + ", ".join(f"{v} {k.lower()}" for k, v in sorted(counts.items())) +
+          f" of {len(names)} claims; {unsigned} not yet frozen")
+    sys.exit(1 if bad or any(k in counts for k in ("MISSING", "CHANGED", "NONSTANDARD", "UNREVIEWED")) else 0)
+
+if __name__ == "__main__":
+    main()

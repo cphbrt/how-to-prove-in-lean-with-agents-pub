@@ -1,0 +1,10 @@
+.lake/
+.check/
+# Sources and PDFs of papers are downloaded, not committed (they are other people's copyright).
+sources/*/source/
+sources/*/*.pdf
+sources/*/*.tar.gz
+scratch/
+PROGRESS.md
+progress.html
+__pycache__/

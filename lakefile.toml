@@ -1,0 +1,20 @@
+name = "proofs"
+defaultTargets = ["Library", "Papers"]
+
+[leanOptions]
+autoImplicit = false          # a mistyped name is an error, not a new variable
+
+[[require]]
+name = "mathlib"
+git = "https://github.com/leanprover-community/mathlib4.git"
+rev = "v4.35.0"
+
+# Reusable definitions and lemmas, shared by every paper.
+[[lean_lib]]
+name = "Library"
+globs = ["Library.+"]
+
+# One folder per paper: Papers/<PaperName>/…
+[[lean_lib]]
+name = "Papers"
+globs = ["Papers.+"]

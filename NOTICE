@@ -1,0 +1,8 @@
+This template is released under the BSD Zero Clause License (see LICENSE), with one exception:
+
+tools/Replay.lean is adapted from Lean 4's own kernel-replay checker and remains under the Apache
+License, Version 2.0, the licence of Lean 4. Its header names the original file, its copyright holder and
+authors, and what was changed. The text of that licence is in LICENSES/Apache-2.0.txt.
+
+In a copy of this template made for a paper, LICENSE is moved to docs/TEMPLATE-LICENSE; this notice and
+LICENSES/ stay where they are.

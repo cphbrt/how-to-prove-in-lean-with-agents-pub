@@ -1,0 +1,9 @@
+{
+ "claims": {
+  "Example.lemma_1": {"depends": {"Example.cost": "eca117bbbc9c29d0074163be720db9b21760a6070374bf10d7bc05dc93b1d487"}, "statement": "f304ddd2d4b478ccc6fe97f24c7e110a149622ab85137d817f513b9f852f6c2a"},
+  "Example.lemma_2": {"depends": {"Example.cost": "eca117bbbc9c29d0074163be720db9b21760a6070374bf10d7bc05dc93b1d487"}, "statement": "305da8f221029b0fc4feaac55da9ae4f784cb374a78a6a398a9844dc723d6449"}
+ },
+ "definitions": {
+  "eca117bbbc9c29d0074163be720db9b21760a6070374bf10d7bc05dc93b1d487": {"parts": {"Example.cost": "598398481c630276dfd83b4dcb5becec6a8f827e6f38d4d2450570efb4da9207"}, "uses": {}}
+ }
+}
