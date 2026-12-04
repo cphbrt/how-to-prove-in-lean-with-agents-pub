@@ -50,9 +50,8 @@ python3 tools/check.py example
 
 Expected output: `PROVED Example.lemma_1`, `OPEN Example.lemma_2`, and a summary line. That is the gate working on
 the small example in `Papers/Example/`: it has built the project, replayed each compiled file through Lean's
-kernel (`tools/Replay.lean`; a file's first replay takes five seconds or more, four files at a time, so the
-first gate run on a large project takes minutes; later runs skip a file for as long as nothing it was built
-from has changed, and the final check, `--status`, skips nothing), and asked Lean what each claim rests on.
+kernel (`tools/Replay.lean`; the first gate run on a large project takes minutes, and later runs skip files
+that have not changed), and asked Lean what each claim rests on.
 
 The example is only a demonstration. Once the first paper has claims of its own, delete `Papers/Example/` and
 `sources/example/` (`git rm -r`); nothing depends on them. The progress page leaves the example out as soon as

@@ -2,7 +2,9 @@
 
 A mathematician has given you this repository (a link, or a folder) and a paper, and said something like "do
 this for my paper". They will not run commands, read instructions or answer technical questions. You do every
-step below yourself, in order, without asking them anything. Tell them briefly what you are doing as you go.
+step below yourself, in order. In this first session you may ask them two things, both in the first minutes
+while they are still there: where their folder should go (step 2), and leave to install Lean if your tool needs it (step 4). Tell
+them briefly what you are doing as you go.
 
 The work happens in sessions like this one, which the mathematician opens and leaves running. Nothing runs in
 the background: when a session ends, for any reason, the work stops, and it continues when they open a session
@@ -14,12 +16,18 @@ in the project folder and say "continue". Everything a later session needs is in
 1. **Check the tools.** `git`, `curl` and `python3` must exist. If one is missing, install it (macOS:
    `xcode-select --install`, which may show the user one system dialog; Debian/Ubuntu: `apt-get`). Windows is
    not covered: use WSL if it is there, otherwise work out the equivalent steps yourself.
-2. **Make the user's own copy.** Choose a new folder, `~/lean-proofs/<short-paper-name>` unless they said
-   otherwise, and make the copy with this one command, written on one line exactly like this so that each part
-   runs only if the part before it worked:
+2. **Make the user's own copy**, a new folder with a short name taken from the paper. Where it goes is theirs
+   to decide. If they said where, put it there. If they did not, ask once, in one plain sentence that offers a
+   place: "Where would you like the folder for this work? If you have no preference I will make `<name>` in
+   `<the folder this session was opened in>`." Use their answer; if the session cannot take a reply, use the
+   place you offered. Do not offer a place inside a git repository, one you cannot write to, or one synced to
+   a cloud service (iCloud Drive, Dropbox, OneDrive, Google Drive): offer a folder in their home folder
+   instead. If they choose a synced place, use it without asking again, and tell them that about 7 GB of
+   compiled files will be uploaded from it and that you will move the folder if they say so. Make the copy with this one command, written on one line exactly like
+   this so that each part runs only if the part before it worked:
 
    ```bash
-   D=~/lean-proofs/<name>; git clone <this repository's URL> "$D" && git -C "$D" remote remove origin && git -C "$D" mv LICENSE docs/TEMPLATE-LICENSE && git -C "$D" commit -q -m "Start from the template"
+   D="<full path of the new folder>"; git clone <this repository's URL> "$D" && git -C "$D" remote remove origin && git -C "$D" mv LICENSE docs/TEMPLATE-LICENSE && git -C "$D" commit -q -m "Start from the template"
    ```
 
    If the folder already exists, `git clone` refuses and nothing else happens: pick another name and run it
@@ -39,7 +47,7 @@ in the project folder and say "continue". Everything a later session needs is in
 4. **Install Lean and Mathlib**: `bash tools/setup.sh` (`docs/1-setup.md`). The first time this takes about ten
    minutes and about 10 GB. It needs the network and writes to `~/.elan`, outside the project folder: if your
    tool's sandbox or permission setting stops that, ask the user once to allow it, in one plain sentence saying
-   what is being installed and where. This is the one thing you may ask them for.
+   what is being installed and where. After this and the folder, ask them for nothing.
 5. **Tell the user**, in plain words and briefly. Say this once; do not wait for a reply:
    - What is now on their computer: one folder (give the full path) and Lean (about 10 GB, in that folder and in
      `~/.elan`; Lean's installer also adds one line to their shell's start-up file so that Lean is found).
@@ -62,7 +70,9 @@ in the project folder and say "continue". Everything a later session needs is in
 ## B. Every later session
 
 A session opened in the project folder reads `AGENTS.md` by itself. If you were opened somewhere else and asked
-about this work, look in `~/lean-proofs/`, work from inside the project folder, and read `AGENTS.md` first.
+about this work, look for the project folder inside the folder you were opened in: it is the one that holds
+`AGENTS.md` and `docs/TEMPLATE-LICENSE`. If it is not there, or there is more than one, ask the user which
+folder it is. Work from inside it, and read `AGENTS.md` first.
 
 - **"Continue"**, or anything like it: follow "Starting a session" in `docs/2-workflow.md` and work on.
 - **"How is it going?"**: run `python3 tools/progress.py` and answer from `PROGRESS.md`, which it has just

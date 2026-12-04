@@ -20,10 +20,6 @@ you; nothing on the computer enforces them, so keeping them is your responsibili
   pushing is allowed. If it says `PUBLIC`, or you cannot tell (no `gh`, another host), do not push: keep
   committing locally, note it once in `NOTES.md`, and carry on. Never change a repository's visibility.
 
-The provider's data setting (whether conversations may train future models) is the mathematician's own account
-setting. The README tells them to look at it before starting, and you mention it once when you set up
-(`docs/0-start.md`). It is not something you can check or change, and you do not ask about it.
-
 ## What you may use the network for
 
 - Installing Lean (`elan`) and downloading Mathlib's prebuilt files (`lake exe cache get`). These are downloads;

@@ -41,11 +41,9 @@ poor record. So when an item looks like a big jump:
 - This does not conflict with splitting a step that has resisted for ten minutes (below). Splitting is how a
   real attempt proceeds; what this section rules out is setting an item aside, or planning around it, without
   one.
-
-- **"Set aside twice" is not "hard", and "the hardest leaf" is a label, not a measurement.** Give every parked
-  item one real attempt by a fresh agent whose brief names the Mathlib lemmas likely to matter and says "grep the
-  proof of the nearest theorem for the bound you need". An estimate from an agent that did not try is
-  often wrong by a large factor.
+- **Give every parked item one real attempt by a fresh agent** whose brief names the Mathlib lemmas likely to
+  matter and says "grep the proof of the nearest theorem for the bound you need". "Set aside twice" is not
+  "hard".
 - **Before building what a classical proof moves along** (a flow, an averaging, a covering), ask which integral
   identity or maximum principle it encodes and whether that alone suffices. And before building an estimate
   from the literature, ask whether one of the paper's own theorems, already proved, is that uniform bound.
@@ -75,7 +73,8 @@ turning `PROVED`. A run that only turns each open item into two smaller open ite
 - Work leaves before making more: when the queue has READY items that came from earlier splits, prove those
   before splitting anything else.
 - Give a hard item a real attempt before splitting it again, and give sub-agents enough time to finish one:
-  twenty to forty minutes for an analytic lemma. A five-minute sub-agent can only split.
+  twenty to forty minutes for one analytic lemma, 45 to 80 for a larger target. A five-minute sub-agent can
+  only split.
 - Rank blockers by what truly needs them, not by raw dependency counts: a case split inside a general lemma
   makes unrelated results appear to wait on its hardest branch (`docs/8-field-notes.md`).
 - When several items wait on the same missing fact (one compactness theorem, one estimate), that fact is the
@@ -120,12 +119,14 @@ You are then the lead: you choose targets, integrate results and keep the state 
   and here is why". Tell every sub-agent plainly that it is not required to find a proof at any cost and that
   an honest report is a success.
 - **Integrate one at a time.** Paste a returned proof in, `lake build`, run the gate, commit, then the next. If
-  it does not compile in place, fix it or send it back; never commit a broken build.
+  it does not compile in place, fix it or send it back; never commit a broken build. A whole-file integration
+  is handed over as a checked file or a patch, not as fragments to paste.
 - **For a large construction, interface first.** The lead writes the mathematical plan and the one top-level
   stub. An "architect" sub-agent returns a compiled interface file: the stubs with docstrings (proof route,
   library lemmas, corner cases) and the assembly of the target from the stubs. Compile the interface to an olean
   that every prover imports; each prover proves one stub under a prefixed name and ends its file with
-  `example : @stub = @proof := rfl`; an integrator concatenates. In the first run this turned items estimated at
+  `example : @stub = @proof := rfl`; an integrator concatenates. Budget ten to fifteen minutes for the
+  architect and three to twenty-five for each prover. In the first run this turned items estimated at
   one to two sessions into about an hour of wall time, several times.
 - **Have a second agent attack the interface before the wave**: empty and degenerate cases, null sets,
   non-measurable choices, the wrong universe. In one interface more than a third of the stubs were false or
@@ -174,14 +175,9 @@ steps, not theorems: expect to supply the argument yourself.
 
 ## What counts as done
 
-A result is done when the gate prints `PROVED` for it. That means: the project builds; no file contains a
-shortcut and no declaration of the project is `unsafe`, `partial` or implemented outside Lean (the helper
-functions Lean writes for a `deriving` clause are not counted); every compiled
-file of the project has passed the kernel replay; the statement, and every definition of this project under
-it, is the one that was reviewed and frozen, and that review is still on file; and nothing the proof rests on
-uses `sorry` or an axiom beyond `propext`, `Classical.choice` and `Quot.sound`. Lean's kernel is the one checker this relies
-on; Lean itself and Mathlib are trusted as they are shipped. The gate does not judge whether the statement is
-the paper's: that is what the reviews are for (`docs/3-statements.md`, `docs/9-finishing.md`).
+A result is done when the gate prints `PROVED` for it, which it does only under rules 1 to 3 of `AGENTS.md`
+(the helper functions Lean writes for a `deriving` clause are not counted as `partial` or `unsafe`). The gate
+does not judge whether the statement is the paper's: that is what the reviews are for.
 
 A paper is done when every one of its results is done, with no cited result still assumed, and the finishing
 phase of `docs/9-finishing.md` is complete.

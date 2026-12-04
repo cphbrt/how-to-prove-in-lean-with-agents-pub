@@ -6,11 +6,9 @@ pieces until nothing is left, building whatever background theory is missing alo
 
 ## Nobody is waiting, and nobody will answer
 
-The mathematician opens a session, says what they want, and goes away, for hours at a time. From the moment the
-paper is given until it is done, they are asked nothing and need to look at nothing; when it is done, one
-page is theirs to read (`docs/9-finishing.md`). Wherever you would ask a
-question, decide instead, write the decision and the reason in `NOTES.md`, and continue. Wherever something
-cannot be done, record it and take other work. If they do look in, they look at one place:
+Once their copy is set up, the mathematician is asked nothing and needs to look at nothing until the paper is
+done (`AGENTS.md`); then one page is theirs to read (`docs/9-finishing.md`). If they do look in, they look at one
+place:
 
 ```bash
 python3 tools/progress.py      # rewrites PROGRESS.md and progress.html
@@ -102,9 +100,7 @@ assert a mathematical fact in their own voice outside a numbered environment (th
 sentence after a theorem, the last line of a lemma, remarks that extend a result). These are the items a first pass misses and a
 final review finds; listing them now is cheaper.
 
-Progress is rows of this table that the gate reports `PROVED`. Counting anything else (stubs, helper lemmas,
-lines) overstates it badly: a project can have nearly all of its stubs proved and a quarter of the paper's
-results.
+Progress is rows of this table that the gate reports `PROVED`, never stubs, helper lemmas or lines.
 
 The progress page and the finish check take the paper's results from this file, row by row. A row counts as
 done only when the Lean name in it (or each of them, for a result stated in parts) is listed in `claims.txt`
@@ -128,10 +124,9 @@ cells. Outside a table, write a bar as `\|` or put it between backticks. In a fo
 `\mid` or `\Vert` instead of a bar. The `Lean name` cell holds Lean names and nothing else: each between backticks, spelled exactly as in
 `claims.txt`, with commas between them; remarks go in `Notes`, and a cell that is empty or holds only a dash
 names nothing. There is one `Lean name` column. The gate reads this one form and
-guesses at nothing else: a line with `|` outside a table, a row with too few or too many cells, a row filled
-with nothing but dashes, a table that is indented or sits in a list or a quotation, HTML, and a code fence that
-is not at the very beginning of its line are all reported, and until the line is put right the paper is not
-finished. A table inside a fenced code block or an HTML comment is not a table.
+guesses at nothing else: whatever it cannot read (a line with `|` outside a table, a row with too few or too
+many cells, a table that is indented or sits in a list, HTML) it reports, naming the line, and until that line
+is put right the paper is not finished. A table inside a fenced code block or an HTML comment is not a table.
 
 `claims.txt` has one full Lean name per line (lines starting with `#` are comments). A name listed twice is an
 error, and so is one declaration listed under two spellings (`P.x` and `P.«x»`); the spelling in `claims.txt`
@@ -248,11 +243,9 @@ sub-agents has just come back. After each wave, take the next READY items and go
 Do not end your turn to wait for something that is still running (a build, the set-up, a sub-agent):
 in some tools that ends the session and stops it. Wait for it, or do other work and come back to it.
 
-A long session loses track of its own beginning. The files are the memory, not the conversation: keep the
-handoff current, and whenever you notice you are unsure what was decided, or your earlier context has been
-summarised away, read the handoff, `docs/LESSONS.md`, `AGENTS.md` and this document again before going on. A session can also
-be cut off at any moment by a usage limit, a sleeping computer or a closed window; the next one starts from
-what the files say.
+A long session loses track of its own beginning. Whenever you notice you are unsure what was decided, or your
+earlier context has been summarised away, read the handoff, `docs/LESSONS.md`, `AGENTS.md` and this document
+again before going on.
 
 When you do stop:
 
@@ -278,33 +271,10 @@ Every few sessions, and before calling a paper done:
 
 When the gate shows every claim `PROVED`, the paper is not yet done, and what remains is a real phase of the
 work: in the first full run of this method the number of claims grew about five-fold between "all proved" and
-"done". Read `docs/9-finishing.md` and follow it. In outline:
-
-1. **Final independent review** by a fresh-context reviewer on the strongest model: does each Lean statement
-   assert every part of the paper's sentence, and can its hypotheses, including every structure it assumes, be
-   satisfied? Expect it to find something.
-2. **Coverage pass, sentence by sentence**, over the whole TeX, numbered or not.
-3. **Skeptical referees**, one per section plus the cross-cutting slices, told to assume the statements are wrong.
-4. **Be at least as strong as the paper, everywhere.** Every finding is adjudicated: a real gap is stated,
-   reviewed, frozen and proved as a further claim; an imprecise or false sentence of the paper becomes a
-   correction with a counterexample; a wrong finding gets a recorded reason. A documented "reading" that is
-   weaker than the paper's words is not a resolution.
-5. **Second proofs along the paper's lines** where a result was proved differently (`docs/4-proving.md`).
-6. **The headline theorem as one statement**, combining the strongest forms of its parts.
-7. **The main statements translated back** into plain mathematics by an agent that has not seen the paper, for
-   the mathematician to compare with it (`MAIN-STATEMENTS.md`).
-8. **Clean up**: no `sorry` left anywhere in `Library/` or `Papers/`, including second proofs and side work
-   that no claim depends on, and no READY items in the queue.
-9. **The pages the mathematician reads** (`docs/9-finishing.md`), and a fresh-clone build.
-10. **A confirmation round**; if it lists anything, go round again.
+"done". Read `docs/9-finishing.md` and follow it: review rounds until one finds nothing, a coverage pass over
+every sentence of the paper, skeptical referees, every finding adjudicated, second proofs along the paper's
+lines, the headline theorem as one statement, the main statements translated back for the mathematician, and the pages they read.
 
 A paper is done when the list under "Done" in `docs/9-finishing.md` holds. `python3 tools/check.py --status`
-checks the parts of it that a program can check and lists which are still missing: at least one paper, with a
-results table the gate can read and every row of it done through the claims it names; every claim in
-`claims.txt` `PROVED` or `DEFINED` and named by a row; no problem reported by the gate (it prints them); nothing unproved anywhere (no `sorry` or `admit` in the text, no declaration compiled from
-`Library/`, `Papers/` or `vendor/` that rests on `sorry`, no `sorry` warning from the build); every frozen
-statement with its review row, in a `REVIEW.md` the gate can read; the paper's claims declared under
-`Papers/<Name>/` with a `Sanity.lean` beside them that imports the paper's files and contains at least one
-test; the template's example deleted; no open issue about a statement, a definition or the paper; a final
-review and a skeptical-referee report on file (not empty); and the pages for the mathematician written. Keep working until
-it reports nothing missing; it cannot check the rest of the list, which is yours.
+checks the parts of it that a program can check and lists which are still missing. Keep working until it reports
+nothing missing; it cannot check the rest of the list, which is yours.

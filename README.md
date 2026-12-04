@@ -7,7 +7,10 @@ words:
 
 > Use https://github.com/cphbrt/how-to-prove-in-lean-with-agents-pub to prove my paper https://arxiv.org/abs/XXXX.XXXXX
 
-The agent makes your own copy, installs Lean, and starts working, in that session. Leave the session open and
+If your paper is not on arXiv, give the path of its PDF or TeX folder on your computer instead of the link.
+
+The agent asks where you want the folder for this work (or say where in your first message), makes your own
+copy there, installs Lean, and starts working, in that session. Leave the session open and
 the computer awake: the work goes on for as long as the session runs, and a hard paper takes days of sessions.
 Whenever a session has stopped (your plan's limit was reached, the computer slept, you closed the window), open
 the agent in the folder it told you about and say "continue". Every finished piece is saved as it is finished,
@@ -41,7 +44,8 @@ says. Do not ask the user to run anything.
 
 You never need to type a command; to change anything below, say so to the agent in plain words.
 
-- **One folder.** Your copy lives in `~/lean-proofs/<your paper>`, and all the work happens there.
+- **One folder.** Your copy is one new folder, named after your paper, in the place you choose, and all the
+  work happens there.
 - **Lean.** It installs Lean's toolchain manager (`elan`, in `~/.elan`; the installer adds one line to your
   shell's start-up file) and downloads the Mathlib library into the folder: about 10 GB in all and about ten
   minutes, once.
@@ -68,8 +72,7 @@ of this template, in which a script started the sessions one after another; in t
   three standard axioms. The gate (`tools/check.py`) does not take the compiling session's word for that: it
   has the kernel check every compiled file of the project again in a separate process, scans the source for
   shortcuts, and stops counting a result if its statement, or any definition under it, changes after review.
-  Everyday runs reuse the record of files already re-checked; the final check before a paper is called done
-  (`python3 tools/check.py --status`) reuses nothing. Lean itself and Mathlib are trusted as they are shipped. The gate catches mistakes and shortcuts
+  Lean itself and Mathlib are trusted as they are shipped. The gate catches mistakes and shortcuts
   (`tools/test_check.py` shows what it rejects); it is a program in the same folder as the agent, and is not a
   defence against an agent that set out to defeat it.
 - **Faithfulness.** Before anything is proved, each Lean statement and definition is compared with what your
@@ -107,6 +110,8 @@ of this template, in which a script started the sessions one after another; in t
   Gemini 4 model on your plan, such as Gemini 4 Neon, at high effort. You choose the model of your session;
   where the tool allows it, the agent chooses its helpers' models. One provider is enough: nothing here needs a
   second.
+
+## What is in this repository
 
 | Where | What |
 |---|---|

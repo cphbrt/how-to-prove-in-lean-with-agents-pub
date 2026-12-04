@@ -12,29 +12,32 @@ Repeat until a round finds nothing:
 
 1. **Final review** by a fresh-context reviewer on the strongest model (`docs/3-statements.md`, "Independent
    review"), over the headline theorems and every definition under them, then over everything else. Ask it for
-   the **exact Lean text** of every change it wants. Verdicts go in `sources/<id>/FINAL-REVIEW.md` (later rounds:
-   `FINAL-REVIEW-2.md`, …).
+   the **exact Lean text** of every change it wants. Its report goes in `sources/<id>/FINAL-REVIEW.md` (later
+   rounds: `FINAL-REVIEW-2.md`, …) and its findings into an issue (below). `REVIEW.md` is the file the gate reads
+   before it freezes anything: the verdict on every new or changed statement goes there as a row, for claims
+   only (a finding about a definition is settled through the claims that rest on it).
 2. **Sentence-by-sentence coverage pass.** A reviewer walks the TeX from the first line of the introduction to
    the last line before the bibliography and lists every assertion the authors make in their own voice: numbered
    results, but also the sentence after a theorem ("this also implies …"), the last line of a lemma ("the
    analogous estimates hold for …"), remarks, examples, claims in the introduction, and "well-defined" asides.
    Each is matched to a claim, marked `cited background:` (say from where), or reported as missing.
 3. **Skeptical referees** (next section).
-4. **Adjudicate every finding** (below), prove what is owed, and have ONE reviewer pass confirm the new
-   statements before freezing them.
-5. **The main statements, translated back** (below), once the headline theorem exists as one statement.
-6. **Confirmation round.** A fresh reviewer re-checks the previous findings and re-reads the headline statements
-   and the corrections page. If it lists anything, go round again.
+4. **Adjudicate every finding** (below), prove what is owed, and have ONE reviewer pass judge every new or
+   changed statement before freezing it.
+5. **Second proofs along the paper's lines** for results proved by another route (`docs/4-proving.md`): write
+   the ones whose ingredients now exist, and list the rest in `DIFFERENT-PROOFS.md`.
+6. **The main statements, translated back** (below), once the headline theorem exists as one statement.
+7. **Confirmation round.** A fresh reviewer re-checks the previous findings and how each was decided, findings
+   judged wrong included, and re-reads the headline statements and the corrections page. If it lists anything,
+   go round again.
 
 Budget two or three rounds. Each round in the first run was answered within the hour.
 
 A round that finds nothing is where the loop stops. It is not a proof that nothing is left: in the first run,
 after four rounds of final review, the skeptical referees still found more. Reviewers of one model family share
-blind spots, and all of them read the Lean beside the paper, where it is easy to see what one expects. Most
-mathematicians have one provider, so the defences here are built for one: reviewers with fresh contexts and
-opposite briefs (faithful-or-not first, then referees told to assume a mismatch), the strongest model the plan
-offers for every review, the tests of each definition, a translation of the main statements made without sight
-of the paper, and a last check that the mathematician makes personally.
+blind spots, and all of them read the Lean beside the paper. That is why the reviews have opposite briefs
+(faithful-or-not first, then referees told to assume a mismatch), the main statements are translated back
+without sight of the paper, and the last check is one the mathematician makes personally.
 
 ## Skeptical referees
 
@@ -91,15 +94,13 @@ Give each finding to one agent with the three outcomes spelled out, and record t
   wrong"), with a Lean statement of the counterexample where feasible.
 - **(c) The finding is wrong.** Say why in a sentence or two, with file and line.
 
-Most (a) outcomes are recombinations of lemmas the proofs already contain. Sort the findings into
-"recombination" and "construction" first; the lead can close the recombinations alone. A reviewer's "no claim
-needed" is a recommendation; when in doubt, prove it.
+The Lean must be at least as strong as the paper everywhere: a documented "reading" that is weaker than the
+paper's words is not a resolution.
 
-The kinds of thing referees find, as a guide to what to expect, in the formalization far more often than in
-the paper: a structure that is empty for some legitimate presentations of the object; a notion that is weaker
-than the one its name promises; a constant allowed to depend on more than the paper's sentence allows; a corner
-of a parameter range left out; hypotheses stronger than the paper's with no bridge theorem; assertions in the
-introduction and in remarks with no Lean counterpart; and a refutation that leans on a junk value.
+Most (a) outcomes are recombinations of lemmas the proofs already contain. Sort the findings into
+"recombination" and "construction" first; the lead can write and prove the recombinations alone, and they go
+into the next review pass like any other new statement. A reviewer's "no claim needed" is a recommendation;
+when in doubt, prove it.
 
 ## The main statements, translated back
 
@@ -159,10 +160,9 @@ Rules for these pages:
 - Cite a correction by its convention-free Lean statement. If "the printed statement is false" is proved through a
   junk value (an integral of a non-integrable function being 0), also prove and cite the form that says the
   quantity is infinite.
-- No absolute paths of this machine, no usernames, hostnames, e-mail addresses or anything about the
-  mathematician's computer or accounts, here or anywhere else in the repository (reports from sub-agents
-  included; ask them for repository-relative paths). Do not commit `__pycache__` or other build products: compiled
-  files embed local paths.
+- Nothing about this machine goes into these pages or anywhere else in the repository (`AGENTS.md`, rule 12):
+  ask sub-agents for repository-relative paths in their reports. Do not commit `__pycache__` or other build
+  products: compiled files embed local paths.
 - Commit `PROGRESS.md` once the paper is done (remove it from `.gitignore`), so the counts travel with the
   repository.
 

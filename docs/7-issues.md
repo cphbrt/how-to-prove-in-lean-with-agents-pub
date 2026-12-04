@@ -1,12 +1,9 @@
 # 7. When something is wrong: issues, and how the system fixes itself
 
-No agent here is required to find a proof at any cost. An agent that cannot proceed and says exactly why has
-done its job. What is never acceptable is to hide a problem: by forcing a proof through a shortcut, by quietly
-changing a statement, by spinning on a broken command, or by reporting success that the gate does not confirm.
-
-The mathematician is not a software engineer and is not watching. So the system looks after itself: every agent
-has a place to report trouble, and the lead agent reads those reports after every wave of work, fixes the
-cause, and sends new agents out on a better footing.
+An agent that cannot proceed and says exactly why has done its job; what is never acceptable is to hide a
+problem (`AGENTS.md`, rule 7). The mathematician is not watching, so the system looks after itself: every agent
+has a place to report trouble, and the lead reads those reports after every wave of work, fixes the cause, and
+sends new agents out on a better footing.
 
 ## Every agent: file an issue instead of pushing through
 
@@ -79,12 +76,3 @@ sub-agent brief points to it. Keep it short: delete rules that no longer apply.
 The lead may also repair the tools in `tools/` when they are broken, and records the repair in an issue. One
 limit, which is absolute: nothing may loosen what the gate accepts. Never edit `tools/check.py` so that
 something counts as proved which did not before, and run its tests (`python3 tools/test_check.py`, about eight minutes) after any change to a tool.
-
-## When the paper cannot be proved as written
-
-Sometimes the honest outcome is not "proved". If a result of the paper is false as printed, the finished state
-for that result is: its negation proved in Lean with an explicit counterexample, the smallest correct version
-stated, reviewed and proved, and the whole thing written up under "Corrections". If no correct version can be
-found, the finished state is the proved counterexample alone, marked "false as printed, no repair found" in
-`RESULTS.md`. Both are results. A paper whose every claim is either proved, or settled in one of these two ways,
-is done.

@@ -111,8 +111,12 @@ Give the reviewer the paper's TeX and the Lean files, not your `NOTES.md`, with 
 > **Faithful**, **Faithful to a documented correction**,
 > **Differs** (say how), or **Cannot tell** (say what is unclear). Form your verdicts before reading any notes.
 
-Ask the reviewer for the **exact Lean text** of every change it wants: a statement written to that text passes
-the next review without another round.
+Ask the reviewer for the **exact Lean text** of every change it wants: matching it saves rounds, but every new
+or changed statement is still reviewed. A row records only the verdict that a review gave for the statement
+with that fingerprint (the reviewer's, or in the last case above your own separate pass). Never record
+`Faithful` for a statement that has not been reviewed in that form, even one copied word for word from the
+reviewer, or one changed to answer a "Differs" or "Cannot tell". A new statement added beside an old one leaves
+the old one's verdict as it was.
 
 Write the verdicts to `sources/<id>/REVIEW.md` as a table with one row per result, each with the fingerprint of
 the statement that was reviewed. `python3 tools/check.py <id> --fingerprint` prints the fingerprint of every
@@ -128,16 +132,12 @@ gate reads the columns `Lean name`, `Verdict` and `Fingerprint`; other columns a
 Give each claim a row of its own (its name exactly as `claims.txt` lists it, between backticks, alone in the
 `Lean name` cell) and the whole fingerprint. The file has rows for claims only: when a claim is renamed or taken
 out of `claims.txt`, take its rows out too. Write the table in exactly the form `RESULTS.md` uses
-(`docs/2-workflow.md`): a header line, a line of dashes, then the rows; every line starts at the very beginning
-of its line and begins and ends with `|`; every row has as many cells as the header; an empty line stands before
-the header and after the last row. In a cell, write a bar that is part of the text as `\|`, also between
-backticks. The rest of the file is yours (headings, sentences, Lean in fenced code blocks that start at the very
-beginning of a line), but the gate guesses at nothing: a row with too few or too many cells, a `Lean name` cell
-with anything but one name between backticks, a row for a name `claims.txt` does not list, a table with some of
-the three columns but not all, a line with `|` outside any table (write `\|`, or put the text between
-backticks), a table that is indented or in a list, or HTML makes it refuse to rely on the file at all. It then
-freezes nothing and shows every frozen statement of the paper as `UNREVIEWED` until the line it names is put
-right. A table in a fenced code block or an HTML comment is not read.
+(`docs/2-workflow.md`, Stage 1); the rest of the file is yours (headings, sentences, Lean in fenced code blocks
+that start at the very beginning of a line). The gate guesses at nothing here either: a line it cannot read, a
+`Lean name` cell with anything but one name between backticks, a row for a name `claims.txt` does not list, or a
+table with some of the three columns but not all makes it refuse to rely on the file at all. It then freezes
+nothing and shows every frozen statement of the paper as `UNREVIEWED` until the line it names is put right. A
+table in a fenced code block or an HTML comment is not read.
 
 A table of your own in this file (a summary of rounds, say) must not use the words `Lean name`, `Verdict` or
 `Fingerprint` in its column names, and a review table uses each of them once: write `Earlier result`, not `Prior
@@ -148,8 +148,9 @@ that matters, the verdict is not `Faithful`.
 If a result is reviewed again,
 add a new row: the last row for a name is the one
 that counts, also after freezing. A later row that says "Differs" or "Cannot tell" for a frozen statement makes
-the gate report it `UNREVIEWED`, and it stops counting until a new "Faithful" row is added for it. Fix every "Differs" and resolve every "Cannot tell", then have the changed statements reviewed
-again.
+the gate report it `UNREVIEWED`, and it stops counting until a new "Faithful" row is added for it. Fix every
+"Differs" and resolve every "Cannot tell" (change the statement, or give the reviewer the TeX or Lean it
+lacked), then have those statements reviewed again: only the verdict of that new review settles them.
 
 ## Review, then freeze
 
@@ -165,10 +166,11 @@ under it, that changed after the review cannot be frozen until it has been revie
 
 Until a statement is frozen the gate never reports it `PROVED`: a finished proof of an unfrozen statement shows
 as `UNFROZEN` and does not count. From then on the gate reports any change to the statement, or to a definition
-under it, as `CHANGED`, and names what changed. A frozen statement is not edited. If a later session finds it
-wrong, the fix is a correction with its own name, as below, recorded in `NOTES.md`. If a definition under frozen
-statements has to change, every statement over it goes through its tests and the review again, and is then
-frozen again deliberately with `--refreeze`, which the gate accepts only with a new review row.
+under it, as `CHANGED`, and names what changed. A frozen statement is never edited to make it easier to prove.
+If a review finds that it does not say what the paper says, or a definition under it has to change, correct it,
+put every statement affected through its tests and the review again, and freeze each again deliberately with
+`--refreeze`, which the gate accepts only with a new review row; record why in `NOTES.md`. If it is the paper
+that is wrong, the fix is a correction with its own name, as below.
 
 Only the paper's own results are frozen. Background lemmas and intermediate steps are not.
 
@@ -182,10 +184,11 @@ attempt breaks at the same specific step:
 1. Keep the result exactly as printed, as `<name>_as_printed`, and prove its negation with an explicit
    counterexample, small enough to check by hand.
 2. Find the smallest change that makes it true (a constant, a hypothesis, a quantifier). State that as the
-   result, test it, have it reviewed, freeze it, prove it.
+   result, test it, have it reviewed, freeze it, prove it. If no correct version can be found, the proved
+   counterexample alone is the finished state for that result.
 3. Record it in `NOTES.md` under "Corrections": the paper's words quoted with file and line, what is wrong, where
-   the paper's proof breaks, how it should read, and the Lean names of both versions. Mark the row in
-   `RESULTS.md` "proved in corrected form".
+   the paper's proof breaks, how it should read (if a repair was found), and the Lean names of both versions.
+   Mark the row in `RESULTS.md` "proved in corrected form", or "false as printed, no repair found".
 4. Corrections are among the most useful things this work produces: keep that section of `NOTES.md` readable
    by a mathematician.
 
