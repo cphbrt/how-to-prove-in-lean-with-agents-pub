@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tests that the gate fails closed.
 
-    python3 tools/test_check.py              run everything (about eight minutes; tests run side by side)
+    python3 tools/test_check.py              run everything (about ten minutes; tests run side by side)
     python3 tools/test_check.py -k freeze    only the tests whose name contains "freeze" (several: -k freeze,Rows)
     python3 tools/test_check.py -j 1         one test at a time
 
@@ -134,7 +134,7 @@ class Project:
             return
         self.root.mkdir()
         (self.root / "tools").mkdir()
-        for name in ("check.py", "progress.py", "Facts.lean", "Replay.lean"):
+        for name in ("check.py", "progress.py", "Facts.lean", "Replay.lean", "Text.lean"):
             shutil.copy(tool(name), self.root / "tools" / name)
         shutil.copy(REPO / "lean-toolchain", self.root / "lean-toolchain")
         self.write("lakefile.toml", LAKEFILE)
@@ -1337,7 +1337,7 @@ class ProgressPage(GateTest):
         return p.read("PROGRESS.md"), p.read("progress.html")
 
     def rows(self, md):
-        return dict(re.findall(r"(?m)^\| `([^`]+)` \| ([A-Z]+) \|", md))
+        return dict(re.findall(r"(?m)^\| [^|`]*\| `([^`]+)` \| ([A-Z]+) \|", md))
 
     def test_clean_page(self):
         p = self.world()
@@ -1445,7 +1445,23 @@ def finished(p, paper="p", claims=CLAIMS):
     for page in ("MAIN-STATEMENTS.md", "CORRECTIONS.md", "DIFFERENT-PROOFS.md", "HOW-TO-READ.md", "HOW-TO-VERIFY.md",
                  "RESOURCES.md", "HOW-IT-WAS-MADE.md"):
         p.write(page, f"# {page}\n\nWritten.\n")
+    translated(p, claims[:2], paper)
     return p
+
+def translated(p, names, paper="p", page=True):
+    """The main statements `names` written out by the gate, with the translator's answer and (with `page`) the
+    page for the mathematician on file. Returns the text version, or None if the gate refused."""
+    p.write(f"sources/{paper}/main.txt", "".join(n + "\n" for n in names))
+    code, out = p.gate(paper, "--translate")
+    m = re.search(r"^Text version: ([0-9a-f]{16})$", out, flags=re.M)
+    if code != 0 or not m:
+        return None
+    version = m.group(1)
+    p.write(f"sources/{paper}/back-translation/OUTPUT.md", f"Text version: {version}\n\nDef1 is a function on the naturals.\n")
+    if page:
+        old = p.read("MAIN-STATEMENTS.md") if p.path("MAIN-STATEMENTS.md").exists() else "# MAIN-STATEMENTS.md\n"
+        p.path("MAIN-STATEMENTS.md").write_text(old + f"\nPaper {paper}. Text version: {version}\n\n" + "".join(f"`{n}`: as translated.\n" for n in names))
+    return version
 
 class Finished(GateTest):
     """`--status`: the finish checklist. Empty files do not count."""
@@ -2058,7 +2074,7 @@ class Rows(GateTest):
                          ("| Theorem 9 | main.tex:9 | | not started | no claim - but see Theorem 2 |\n", "no Lean name (to leave a row out"),
                          ("| Theorem 9 | main.tex:9 | | not started | *Cited* background; we give a proof here |\n", "no Lean name (to leave a row out"),
                          ("| Theorem 9 | main.tex:9 | `Nat.add_comm` | | cited background from [3] |\n",
-                          "Nat.add_comm is not listed in claims.txt (to leave a row out of the count, begin its Notes with `no claim:` or `cited background:`)"),
+                          "Nat.add_comm is not listed in claims.txt (to leave a row out of the count, begin its Notes with `no claim:` or `cited background:`;"),
                          ("| Theorem 9 | main.tex:9 | `P.missing_thm` (still open!) | open | No claim: see the issue |\n", "holds more than Lean names"),
                          ("| Theorem 9 | main.tex:9 | n/a | | cited background: [3] |\n", "holds more than Lean names")):
             p.write("sources/p/RESULTS.md", results_table(CLAIMS, row))
@@ -3222,6 +3238,7 @@ class Repeats(GateTest):
         p = finished(self.world())
         with_claims(p, ["P.plain"])
         p.write("sources/p/RESULTS.md", RESULTS_HEAD + rows)
+        translated(p, ["P.plain"])
         return p
 
     def test_eight_rows_naming_one_claim(self):
@@ -3261,6 +3278,7 @@ class Repeats(GateTest):
         p.write("sources/p/RESULTS.md", RESULTS_HEAD + "| Remark | main.tex:10 | `P.plain` | proved | |\n"
                 "| Remark | main.tex:20 | `P.d_claim` | proved | |\n"
                 "| Theorem 3 | main.tex:30 | `P.plain`, `P.d_claim` | proved | same as Remark |\n")
+        translated(p, ["P.plain"])
         out = not_finished(self, p, "paper p: 2 of 3 results proved", "Theorem 3 (it names claims of more than one earlier row")
 
     def test_the_first_row_cannot_be_the_restatement(self):
@@ -3279,6 +3297,7 @@ class Repeats(GateTest):
         with_claims(p, ["P.plain", "P.c_far"])
         p.write("sources/p/RESULTS.md", RESULTS_HEAD + "| Lemma 1 | main.tex:10 | `P.plain` | proved | |\n"
                 "| Theorem 2 (i), (ii) | main.tex:20 | `P.plain`, `P.c_far` | proved | same as Lemma 1 for part (i) |\n")
+        translated(p, ["P.plain"])
         code, out = p.gate("--status")
         self.assertEqual((code, reasons(out)), (0, []), out)
         p.edit("sources/p/RESULTS.md", "same as Lemma 1 for part (i)", "in two parts")
@@ -3964,6 +3983,559 @@ class Messages(GateTest):
             self.assertRegex(m.__doc__, r"(?m)^  " + word + r" ", word)
         for text in ("same as", "no claim", "cited background", "Sanity.lean"):
             self.assertIn(text, m.__doc__)
+
+
+
+# --- the main statements written out, and what the mathematician's own check rests on ----------------------------
+
+# Every kind of declaration, under names that say what the thing is: the text for the translator must show none.
+TEXT_WORLD = {
+    "Papers/T/Defs.lean": """\
+        namespace T
+
+        /-- SECRETDOC a region of the line -/
+        structure Region where
+          lowerEdge : Nat
+          upperEdge : Nat
+          ordered : lowerEdge ≤ upperEdge
+
+        def Region.span (r : Region) : Nat := r.upperEdge - r.lowerEdge
+
+        notation "‖" r "‖ₛ" => Region.span r
+
+        inductive Tint where
+          | pale
+          | deep (level : Nat)
+
+        def Tint.rank : Tint → Nat
+          | .pale => 0
+          | .deep theLevel => theLevel + 1
+
+        def Tint.flat : Tint → Nat
+          | .pale => 0
+          | .deep _ => 1
+
+        structure Padded where
+          margin : Nat := 2
+          margin_ok : margin < 100 := by decide
+
+        def climb : Nat → Nat
+          | 0 => 1
+          | n + 1 => 2 * climb n
+
+        class Tame (α : Type) where
+          ceiling : Nat
+
+        instance tameRegion : Tame Region := ⟨7⟩
+
+        opaque hidden_number : Nat
+
+        def shift {offset : Nat} (m : Nat) : Nat := m + offset
+
+        def seven : Nat := 7
+
+        theorem witness_exists : ∃ n : Nat, n = 3 := ⟨3, rfl⟩
+
+        end T
+        """,
+    "Papers/T/Statements.lean": """\
+        import Papers.T.Defs
+        namespace T
+
+        /-- SECRETDOC the span is small -/
+        theorem main_theorem (wide_region : Region) (h_short_hypothesis : ‖wide_region‖ₛ ≤ 3) (n : Nat) :
+            ‖wide_region‖ₛ ≤ climb n + Tint.rank (.deep n) + Tame.ceiling Region + hidden_number + shift (offset := seven) 3
+              + Tint.flat (.deep n) + (Padded.mk 3 (by decide)).margin := by
+          sorry
+
+        theorem other (t : Tint) : Tint.rank t = Tint.rank t := rfl
+
+        end T
+        """,
+}
+TEXT_CLAIMS = ["T.main_theorem", "T.other"]
+
+def text_world():
+    def make():
+        p = Project(TEXT_WORLD, TEXT_CLAIMS)
+        code, out = p.run("lake", "build")
+        assert code == 0, out
+        return p
+    return shared("text", make)
+
+def only(test, p, why):
+    """`--status` gives exactly one reason, and it is this one."""
+    code, out = p.gate("--status")
+    test.assertEqual(code, 1, out)
+    test.assertEqual(len(reasons(out)), 1, out)
+    test.assertIn(why, reasons(out)[0])
+    return out
+
+class Text(GateTest):
+    """`--translate`: the text a translator gets is what Lean holds, with this project's names withheld."""
+
+    def written(self):
+        p = self.project(text_world())
+        freeze(p, TEXT_CLAIMS)
+        p.write("sources/p/main.txt", "# the headline\nT.main_theorem\n")
+        code, out = p.gate("p", "--translate")
+        self.assertEqual(code, 0, out)
+        return p, out
+
+    def test_names_are_withheld(self):
+        p, out = self.written()
+        text = p.read("sources/p/back-translation/TEXT.md")
+        for name in ("Region", "lowerEdge", "upperEdge", "ordered", "span", "Tint", "pale", "deep", "rank", "climb", "Tame",
+                     "tameRegion", "ceiling", "hidden_number", "main_theorem", "wide_region", "h_short_hypothesis", "SECRETDOC", "‖",
+                     "theLevel", "shift", "offset", "seven", "level", "flat", "Padded", "margin",
+                     "autoParam", "_default", "T."):
+            self.assertNotIn(name, text)
+        self.assertRegex(text, r"\AText version: [0-9a-f]{16}\n")
+        self.assertIn(re.search(r"Text version: ([0-9a-f]{16})", text).group(0), out)
+
+    def test_every_kind_is_written_out(self):
+        p, _ = self.written()
+        text = p.read("sources/p/back-translation/TEXT.md")
+        for part in (r"structure Structure\d+ : Type where\n  field1 : Nat\n  field2 : Nat\n  field3 : field1 ≤ field2",
+                     r"inductive Inductive\d+ : Type\n  \| Inductive\d+\.ctor1 : Inductive\d+\n  \| Inductive\d+\.ctor2 : Nat → Inductive\d+",
+                     r"match \w+ with\s+\| Inductive\d+\.ctor1 => \(0 : Nat\)",            # the patterns of a match, too
+                     r"def Def\d+ : Nat → Nat\n  -- defined by recursion; this is the equation Lean proved for it:",
+                     r"class Class\d+ \(α : Type\) : Type where\n  field1 : Nat",
+                     r"instance Inst\d+ : Class\d+ Structure\d+ :=",
+                     r"opaque Const\d+ : Nat\n  -- a constant of which Lean knows only this type",
+                     r"theorem Thm\d+ :",
+                     r"-- instance arguments, which the text above does not show, use: Inst\d+",
+                     r"-- implicit arguments, which the text above does not show, use: Def\d+\n",
+                     r"structure Structure\d+ : Type where\n  field1 : Nat\n  field2 : field1 < \(100 : Nat\)\n"
+                     r"  -- the field field1 may be left out when a value of this type is written down: it has a default\n"
+                     r"  -- the field field2 may be left out",
+                     r"\| Inductive\d+\.ctor2 a\d+ => \(1 : Nat\)"):          # an argument the pattern does not name
+            self.assertRegex(text, part)
+        self.assertEqual(len(re.findall(r"(?m)^theorem ", text)), 1, text)       # only what is under the main statement
+        self.assertRegex(text, r"∀ \(a\d+ : Structure\d+\)")                       # a long name of a bound variable is replaced
+        self.assertRegex(text, r"\(n : Nat\)")                                    # a short one stays
+
+    def test_the_real_names_are_on_file_beside_it(self):
+        p, _ = self.written()
+        lean, names = p.read("sources/p/back-translation/LEAN.md"), p.read("sources/p/back-translation/NAMES.md")
+        for part in ("theorem T.main_theorem :", "structure T.Region : Type where\n  lowerEdge : Nat", "‖wide_region‖ₛ",
+                     "-- instance arguments, which the text above does not show, use: T.tameRegion"):
+            self.assertIn(part, lean)
+        self.assertRegex(names, r"\| `Thm\d+` \| `T.main_theorem` \| a main statement \|")
+        self.assertRegex(names, r"\| `Structure\d+` \| `T.Region` \| under a main statement \|")
+        self.assertRegex(names, r"\| `Structure\d+\.field1` \| `T.Region.lowerEdge` \| a part of the declaration it is named after \|")
+
+    def test_it_is_the_same_text_every_time(self):
+        p, _ = self.written()
+        before = {f: p.read(f"sources/p/back-translation/{f}") for f in ("TEXT.md", "LEAN.md", "NAMES.md")}
+        code, out = p.gate("p", "--translate")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(before, {f: p.read(f"sources/p/back-translation/{f}") for f in before})
+
+    def test_a_statement_that_is_not_frozen_is_not_translated(self):
+        p = self.project(text_world())
+        p.write("sources/p/main.txt", "T.main_theorem\n")
+        code, out = p.gate("p", "--translate")
+        self.assertEqual(code, 1, out)
+        self.assertIn("REFUSED", out)
+        self.assertIn("not reviewed and frozen", out)
+        self.assertFalse(p.path("sources/p/back-translation").exists())
+
+    def test_a_statement_whose_review_was_withdrawn_is_not_translated(self):
+        p = self.project(text_world())
+        freeze(p, TEXT_CLAIMS)
+        p.review(["T.main_theorem"], verdict="Differs")
+        p.write("sources/p/main.txt", "T.main_theorem\n")
+        code, out = p.gate("p", "--translate")
+        self.assertEqual(code, 1, out)
+        self.assertIn("REFUSED", out)
+        self.assertIn("T.main_theorem is not reviewed and frozen", out)
+        self.assertFalse(p.path("sources/p/back-translation").exists())
+
+    def test_a_main_statement_is_a_claim(self):
+        p = self.project(text_world())
+        freeze(p, TEXT_CLAIMS)
+        p.write("sources/p/main.txt", "T.witness_exists\n")
+        code, out = p.gate("p", "--translate")
+        self.assertEqual(code, 1, out)
+        self.assertIn("T.witness_exists is not listed in claims.txt", out)
+
+    def test_a_name_that_would_still_show_stops_everything(self):
+        # A declaration with no namespace, named like a bound variable: the text cannot tell the two apart.
+        p = self.project(Project({"Papers/L/Statements.lean": """            def n : Nat := 3
+            theorem leaky (n : Nat) : n + _root_.n = _root_.n + n := Nat.add_comm _ _
+            """}, ["leaky"]))
+        freeze(p, ["leaky"])
+        p.write("sources/p/main.txt", "leaky\n")
+        code, out = p.gate("p", "--translate")
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("names withheld", out)
+        self.assertIn("Nothing was written", out)
+        self.assertFalse(p.path("sources/p/back-translation").exists())
+
+    def test_types_defined_through_one_another(self):
+        # Their recursors mention each other; the fingerprint follows each of them to the types.
+        files = {"Papers/M/Statements.lean": """            namespace M
+            mutual
+              inductive Even where
+                | zero
+                | next (before : Odd)
+              inductive Odd where
+                | next (before : Even)
+            end
+            inductive Bush where
+              | twigs (parts : List Bush)
+            def Even.small : Even → Bool
+              | .zero => true
+              | .next _ => false
+            def Bush.bare : Bush → Bool
+              | .twigs [] => true
+              | _ => false
+            theorem about_even : Even.small .zero = true := rfl
+            theorem about_bush : Bush.bare (.twigs []) = true := rfl
+            end M
+            """}
+        p = self.project(Project(files, ["M.about_even", "M.about_bush"]))
+        freeze(p, ["M.about_even", "M.about_bush"])
+        code, out = p.gate("p")
+        self.assertEqual((code, p.statuses(out)), (0, {"M.about_even": "PROVED", "M.about_bush": "PROVED"}), out)
+        p.write("sources/p/main.txt", "M.about_even\nM.about_bush\n")
+        code, out = p.gate("p", "--translate")
+        self.assertEqual(code, 0, out)
+        text = p.read("sources/p/back-translation/TEXT.md")
+        self.assertRegex(text, r"inductive Inductive\d+ : Type\n  \| Inductive\d+\.ctor1 : Inductive(\d+) → Inductive\d+\n")
+        self.assertRegex(text, r"\| Inductive\d+\.ctor1 : List Inductive\d+ → Inductive\d+")
+        for name in ("M.", "Even", "Odd", "Bush", "before", "parts", "twigs"):
+            self.assertNotIn(name, text)
+        # a change in the second type of the pair is a change under the claim about the first
+        p.edit("Papers/M/Statements.lean", "| next (before : Even)", "| next (before : Even) (twice : Even)")
+        code, out = p.gate("p")
+        self.assertEqual(p.statuses(out), {"M.about_even": "CHANGED", "M.about_bush": "PROVED"}, out)
+
+    def test_a_helper_that_lean_shows_by_name_stops_everything(self):
+        # The helper is not one of the declarations written out, so it has no placeholder; its name says `rank`.
+        p = self.project(Project({"Papers/L/Statements.lean": """            namespace L
+            inductive Tint where
+              | pale
+              | deep (level : Nat)
+            def Tint.rank : Tint → Nat
+              | .pale => 0
+              | .deep l => l + 1
+            theorem helper_named : @Tint.rank.match_1 = @Tint.rank.match_1 := rfl
+            end L
+            """}, ["L.helper_named"]))
+        freeze(p, ["L.helper_named"])
+        p.write("sources/p/main.txt", "L.helper_named\n")
+        code, out = p.gate("p", "--translate")
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("names withheld", out)
+        self.assertIn("L.Tint.rank.match_1", out)
+        self.assertFalse(p.path("sources/p/back-translation").exists())
+
+    def test_the_main_statements_must_be_named(self):
+        p = self.project(text_world())
+        code, out = p.gate("p", "--translate")
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("sources/p/main.txt", out)
+
+
+class Translated(GateTest):
+    """`--status`: the translation on file and the page for the mathematician are about the statements as they are."""
+
+    def test_finished_says_how_many_were_translated(self):
+        p = finished(self.world())
+        code, out = p.gate("--status")
+        self.assertEqual(code, 0, out)
+        self.assertIn("paper p: 2 of 8 statements translated back for the mathematician's own check", out)
+
+    def test_no_main_statements_named(self):
+        p = finished(self.world())
+        p.path("sources/p/main.txt").unlink()
+        only(self, p, "no main statements are named for the mathematician's own check")
+        p.write("sources/p/main.txt", "# none yet\n")
+        only(self, p, "no main statements are named for the mathematician's own check")
+
+    def test_a_page_with_anything_on_it_is_not_enough(self):
+        # What the gate accepted before: any text at all in MAIN-STATEMENTS.md.
+        p = finished(self.world())
+        p.write("MAIN-STATEMENTS.md", "todo\n")
+        only(self, p, "MAIN-STATEMENTS.md is not about the present statements")
+
+    def test_the_page_names_every_main_statement(self):
+        p = finished(self.world())
+        p.write("MAIN-STATEMENTS.md", p.read("MAIN-STATEMENTS.md").replace("`P.s_direct`: as translated.\n", ""))
+        out = only(self, p, "MAIN-STATEMENTS.md is not about the present statements")
+        self.assertIn("missing: P.s_direct", out)
+
+    def test_the_answer_on_file_is_the_answer_to_this_text(self):
+        p = finished(self.world())
+        p.write("sources/p/back-translation/OUTPUT.md", "Text version: 0123456789abcdef\n\nAn answer to an earlier text.\n")
+        only(self, p, "OUTPUT.md, the translator's answer to the present TEXT.md, is not on file")
+        p.path("sources/p/back-translation/OUTPUT.md").unlink()
+        only(self, p, "OUTPUT.md, the translator's answer to the present TEXT.md, is not on file")
+
+    def test_a_definition_changed_after_the_translation(self):
+        p = finished(self.world())
+        p.edit("Papers/P/Defs.lean", "def base (n : Nat) : Nat := n + 1", "def base (n : Nat) : Nat := 1 + n")
+        p.review(["P.d_claim"])
+        code, out = p.gate("p", "--refreeze", "P.d_claim")
+        self.assertEqual(code, 0, out)
+        only(self, p, "does not hold the main statements as they are now")
+        md = (p.run(sys.executable, "tools/progress.py"), p.read("PROGRESS.md"))[1]      # the everyday check sees it too
+        self.assertIn("does not hold the main statements as they are now", md)
+        old = re.search(r"Text version: ([0-9a-f]{16})", p.read("MAIN-STATEMENTS.md")).group(1)
+        version = translated(p, CLAIMS[:2], page=False)                                  # the text and the answer again:
+        self.assertNotEqual(version, old)
+        only(self, p, "MAIN-STATEMENTS.md is not about the present statements")          # the page is still about the old text
+        p.write("MAIN-STATEMENTS.md", "# Main statements\n")
+        self.assertEqual(translated(p, CLAIMS[:2]), version)
+        code, out = p.gate("--status")
+        self.assertEqual((code, reasons(out)), (0, []), out)
+        self.assertIn(version, p.read("MAIN-STATEMENTS.md"))
+
+    def test_the_text_on_file_is_never_edited(self):
+        for name in ("TEXT.md", "LEAN.md", "NAMES.md"):
+            p = finished(self.world())
+            rel = f"sources/p/back-translation/{name}"
+            p.path(rel).write_text(p.read(rel).replace("Nat", "Int", 1) if "Nat" in p.read(rel) else p.read(rel) + "x\n")
+            out = only(self, p, f"{rel} is not what the gate writes for the present statements")
+            md = (p.run(sys.executable, "tools/progress.py"), p.read("PROGRESS.md"))[1]
+            self.assertIn("Nothing that a program can check is left", md)     # the everyday check does not write the text again
+
+    def test_a_main_statement_taken_out_of_the_claims(self):
+        p = finished(self.world())
+        p.write("sources/p/main.txt", "P.d_claim\nP.helper\n")
+        only(self, p, "sources/p/main.txt: P.helper is not listed in claims.txt")
+
+
+class Scope(GateTest):
+    """`out of scope:` leaves a result out only on the mathematician's word, and is never passed over in silence."""
+    ROW = "| Theorem 9 | main.tex:90 | | | out of scope: the author asked for Sections 1 to 4 only |\n"
+
+    def narrowed(self):
+        p = finished(self.world())
+        p.write("sources/p/RESULTS.md", results_table(CLAIMS, self.ROW))
+        return p
+
+    def test_scope_is_the_mathematicians_to_narrow(self):
+        p = self.narrowed()
+        out = only(self, p, "sources/p/SCOPE.md is missing")
+        self.assertIn("Theorem 9", out)
+        p.write("sources/p/SCOPE.md", " \n")
+        only(self, p, "sources/p/SCOPE.md is missing")
+
+    def test_a_narrowed_paper_is_never_plainly_finished(self):
+        p = self.narrowed()
+        p.write("sources/p/SCOPE.md", "2026-12-04, the author: \"prove Sections 1 to 4 only; leave Theorem 9\".\n")
+        code, out = p.gate("--status")
+        self.assertEqual(code, 0, out)
+        self.assertTrue(out.startswith("Finished, for the part the mathematician asked for (PARTIAL SCOPE)"), out)
+        self.assertIn("paper p: 8 of 9 results proved, 1 left out (Theorem 9)", out)
+        self.assertNotIn("every result of every paper is proved", out)
+        code, _ = p.run(sys.executable, "tools/progress.py")
+        for text in (p.read("PROGRESS.md"), p.read("progress.html")):
+            self.assertIn("PARTIAL SCOPE: 1 result(s) of the paper are left out at your request", text)
+            self.assertIn("Theorem 9", text)
+        self.assertEqual(bars(p.read("PROGRESS.md")), [(8, 8), (8, 8), (8, 8)])
+
+    def test_a_sentence_about_scope_is_no_marker(self):
+        for notes in ("out of scope items are listed below", "Out of scope, probably", "not out of scope: see Lemma 2"):
+            p = finished(self.world())
+            p.write("sources/p/RESULTS.md", results_table(CLAIMS, f"| Theorem 9 | main.tex:90 | | | {notes} |\n"))
+            out = not_finished(self, p, "paper p: 8 of 9 results proved", "Theorem 9", "no Lean name")
+
+    def test_a_row_out_of_scope_accounts_for_no_claim(self):
+        p = finished(self.world())
+        p.write("sources/p/RESULTS.md", results_table(CLAIMS[:-1], "| Lemma 8 | main.tex:8 | `P.plain` | | out of scope: left out |\n"))
+        p.write("sources/p/SCOPE.md", "The author: leave Lemma 8.\n")
+        only(self, p, "1 claim(s) of claims.txt that no row of RESULTS.md names: P.plain")
+
+
+def git(p, *args):
+    code, out = p.run("git", "-c", "user.name=Test", "-c", "user.email=test@localhost", "-c", "commit.gpgsign=false", *args)
+    assert code == 0, out
+    return out
+
+class Template(GateTest):
+    """`--status` says whether the gate's own files are still those of the template the folder was copied from."""
+
+    def copied(self):
+        """A finished project made the way docs/0-start.md makes a copy: the template's commit, then one that
+        moves LICENSE to docs/TEMPLATE-LICENSE."""
+        p = finished(self.world())
+        p.write("LICENSE", "the template's licence\n")
+        p.write(".gitignore", ".lake/\n.check/\n__pycache__/\n")
+        git(p, "init", "-q")
+        git(p, "add", "tools", "lean-toolchain", "LICENSE", ".gitignore")
+        git(p, "commit", "-q", "-m", "the template")
+        p.path("docs").mkdir(exist_ok=True)
+        git(p, "mv", "LICENSE", "docs/TEMPLATE-LICENSE")
+        git(p, "commit", "-q", "-m", "Start from the template")
+        return p, git(p, "rev-parse", "HEAD^").strip()
+
+    def test_unchanged_tools(self):
+        p, commit = self.copied()
+        code, out = p.gate("--status")
+        self.assertEqual(code, 0, out)
+        self.assertIn(f"The gate's own files (tools/, lean-toolchain) are those of the template at commit {commit[:12]}.", out)
+        self.assertNotIn("NOTE", out)
+
+    def test_changed_tools_are_named(self):
+        p, commit = self.copied()
+        p.path("tools/check.py").write_text(p.read("tools/check.py") + "\n# repaired by the lead\n")
+        p.write("tools/extra.py", "print('a helper added later')\n")
+        git(p, "commit", "-q", "-am", "repair")                    # committed or not, it differs from the template
+        code, out = p.gate("--status")
+        self.assertEqual(code, 0, out)
+        self.assertTrue(out.startswith("Finished"), out)
+        self.assertIn(f"NOTE: the gate's own files differ from the template this folder was copied from (commit {commit[:12]}): "
+                      "tools/check.py, tools/extra.py.", out)
+        code, _ = p.run(sys.executable, "tools/progress.py")
+        for text in (p.read("PROGRESS.md"), p.read("progress.html")):
+            self.assertIn("NOTE: the gate", text)
+        p.path("sources/p/FINAL-REVIEW.md").unlink()               # and it is said when the work is not finished, too
+        code, out = p.gate("--status")
+        self.assertEqual(code, 1, out)
+        self.assertIn("NOTE: the gate's own files differ", out)
+
+    def test_a_folder_with_no_history(self):
+        p = finished(self.world())
+        code, out = p.gate("--status")
+        self.assertEqual(code, 0, out)
+        self.assertIn("The gate could not compare its own files with the template", out)
+
+
+class Brief(GateTest):
+    """`--brief`: what an agent reads after every item, without the lines that say nothing new."""
+
+    def test_brief_leaves_out_what_is_proved(self):
+        p = self.world()
+        p.edit("Papers/P/Statements.lean", "theorem plain : (2 : Nat) + 2 = 4 := rfl", "theorem plain : (2 : Nat) + 2 = 4 := by sorry")
+        code, out = p.gate("p", "--brief")
+        self.assertEqual(p.statuses(out), {"P.plain": "OPEN"})
+        self.assertIn("p: 1 open, 7 proved of 8 claims; 0 not yet frozen", out)
+        code, full = p.gate("p")
+        self.assertEqual(len(p.statuses(full)), 8)
+
+    def test_brief_still_lists_every_problem(self):
+        p = self.world()
+        p.edit("Papers/P/Statements.lean", "theorem plain : (2 : Nat) + 2 = 4 := rfl", "axiom extra : False\ntheorem plain : (2 : Nat) + 2 = 4 := rfl")
+        code, out = p.gate("p", "--brief")
+        self.assertEqual(code, 1, out)
+        self.assertTrue(any(l.startswith("AXIOM") for l in problems(out)), out)
+        self.assertEqual(set(p.statuses(out).values()), {"UNTRUSTED"})
+
+    def test_brief_queue(self):
+        p = self.project(Project({"Papers/Q/Stubs.lean": "".join(f"theorem stub{i} : {i} = {i} := by sorry\n" for i in range(35))
+                                  + "theorem waits : stub0 = stub0 := by sorry\n"}, []))
+        code, out = p.gate("--todo", "--brief")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(len(re.findall(r"(?m)^READY ", out)), 30)
+        self.assertNotIn("WAITING", out)
+        self.assertIn("35 ready, 1 waiting", out)
+        code, out = p.gate("--todo")
+        self.assertEqual((len(re.findall(r"(?m)^READY ", out)), len(re.findall(r"(?m)^WAITING ", out))), (35, 1))
+
+
+class Killed(GateTest):
+    def test_a_replay_the_system_stopped_is_not_a_failed_proof(self):
+        p = self.world()
+        m = p.module()
+        real = m.run
+        m.run = lambda cmd, apart=False: (-9, "") if "tools/Replay.lean" in cmd else real(cmd, apart)
+        lines = m.replay(m.facts(CLAIMS), cache=False)
+        self.assertEqual(len(lines), len([f for f in WORLD if f.endswith(".lean")]))
+        for line in lines:
+            self.assertTrue(line.startswith("UNCHECKED"), line)
+            self.assertIn("ran out of memory", line)
+            self.assertIn("says nothing about the proofs", line)
+
+
+class Page(GateTest):
+    """What the progress page tells the mathematician besides the counts."""
+
+    def page(self, p):
+        code, out = p.run(sys.executable, "tools/progress.py")
+        self.assertEqual(code, 0, out)
+        return p.read("PROGRESS.md"), p.read("progress.html")
+
+    def test_each_claim_is_shown_with_the_papers_name_for_it(self):
+        md, page = self.page(self.world())
+        self.assertIn("| Lemma 1 | `P.d_claim` | PROVED |", md)
+        self.assertIn("<td>Lemma 1</td><td><code>P.d_claim</code></td>", page)
+
+    def test_the_page_says_when_it_has_gone_stale(self):
+        md, page = self.page(self.world())
+        m = re.search(r'<small id="age" data-at="(\d+)">', page)
+        self.assertTrue(m, page[:600])
+        self.assertLess(abs(int(m.group(1)) - time.time()), 600)
+        self.assertIn('say \\"continue\\"', page)
+        self.assertIn("Nothing is being worked on now", page)
+
+    def test_a_broken_build_does_not_blank_the_page(self):
+        p = self.world()
+        self.page(p)
+        p.edit("Papers/P/Statements.lean", "theorem plain : (2 : Nat) + 2 = 4 := rfl", "theorem plain : (2 : Nat) + 2 = 5 := rfl")
+        md, page = self.page(p)
+        for text in (md, page):
+            self.assertIn("cannot be computed right now", text)
+            self.assertIn("What follows is the page as it stood at", text)
+            self.assertIn("Results proved or defined", text)
+        self.assertEqual(ProgressPage.rows(None, md), {c: "PROVED" for c in CLAIMS})
+
+    def test_pace_forecast_and_corrections_are_on_the_page(self):
+        p = self.world()
+        p.write("sources/p/NOTES.md", """\
+            # Notes
+
+            ## Handoff
+
+            Pace: go slower (asked on the first day).
+            Forecast: about three more sessions at the rate so far
+            Stop at: 2026-12-05 18:00, or when the statements are frozen
+
+            ## Corrections
+
+            ### Lemma 2.3: the constant
+
+            The printed constant is 2; the proof gives 4.
+
+            ### Theorem 4.1: a missing hypothesis
+
+            ## Reading decisions
+
+            ### not a correction
+            """)
+        for text in self.page(p):
+            self.assertIn("Pace: go slower (asked on the first day). Forecast: about three more sessions at the rate so far. "
+                          "Asked to stop at: 2026-12-05 18:00, or when the statements are frozen.", text)
+            self.assertIn("2 possible correction(s) to the paper found so far", text)
+
+    def test_working_time_is_kept(self):
+        p = self.world()
+        now = int(time.time())
+        p.path(".check").mkdir(exist_ok=True)
+        p.path(".check/activity.log").write_text(f"{now - 3 * 3600} 2 8\n{now - 2 * 3600} 5 8\nnot a line\n{now - 3600} 5 8\n")
+        md, page = self.page(p)
+        hours = sum(float(h) for h in re.findall(r"about ([0-9.]+) hours at work", md))
+        self.assertAlmostEqual(hours, 3.0, delta=0.1)                 # three stretches of an hour, the last one ending now
+        self.assertEqual(sum(int(n) for n in re.findall(r"hours at work, (\d+) result\(s\) proved", md)), 6)
+        self.assertIn("set it beside the usage page of your plan", page)
+        self.assertEqual(len(p.read(".check/activity.log").splitlines()), 5)
+
+    def test_a_pause_is_not_working_time(self):
+        p = self.world()
+        now = int(time.time())
+        p.path(".check").mkdir(exist_ok=True)
+        p.path(".check/activity.log").write_text(f"{now - 10 * 3600} 0 8\n{now - 9 * 3600 - 1800} 1 8\n")
+        md, _ = self.page(p)
+        hours = sum(float(h) for h in re.findall(r"about ([0-9.]+) hours at work", md))
+        self.assertAlmostEqual(hours, 0.5, delta=0.1)                 # the nine hours before this run are not counted
+
+    def test_the_page_points_to_the_main_statements(self):
+        p = finished(self.world())
+        for text in self.page(p):
+            self.assertIn("MAIN-STATEMENTS.md, in this folder, has the main definitions and theorems", text)
 
 
 for _rel in Finished.FILES:

@@ -56,7 +56,7 @@ At the start of every session and after each batch of sub-agents returns, read e
 | Definition wrong | Correct the definition, then send every statement over it through its tests and the review again and freeze each again with `--refreeze` (`docs/3-statements.md`). The gate shows them `CHANGED` until that is done. |
 | Statement review | The findings of a review or referee round, filed as one issue (`docs/9-finishing.md`). Adjudicate each finding and record the decision in the issue; it stays open, and the paper is not done, until every finding has one. |
 | Paper error | Settle it in Lean as above; record it under "Corrections" in `NOTES.md` and in `RESULTS.md`. |
-| `UNCHECKED` from the gate | A compiled file failed the kernel replay, so something in it was accepted without the kernel's check. Find what added that declaration (a metaprogram, an option, generated code), remove it, and prove the statement honestly. Nothing in the project counts as proved until the replay passes. |
+| `UNCHECKED` from the gate | A compiled file failed the kernel replay, so something in it was accepted without the kernel's check. Find what added that declaration (a metaprogram, an option, generated code), remove it, and prove the statement honestly. Nothing in the project counts as proved until the replay passes. One case is different: if the line says the replay "did not finish: the system stopped it", the computer ran out of memory and nothing is known about the file either way. Free memory (stop other builds, work one item at a time: `docs/6-pacing.md`, "Memory") and run the gate again. |
 | `PACKAGE`, `UNSCANNED`, `AXIOM` or `UNSAFE` from the gate | The project depends on a package other than Mathlib, compiles code from outside `Library/`, `Papers/` and `vendor/`, declares an axiom (or, on the progress page and in the final check, rests on another library's non-standard one), or has a declaration that is `unsafe`, `partial` or implemented outside Lean. Remove it: outside code is copied into `vendor/` after review (`docs/5-foundations.md`), an axiom is replaced by a proof or by a stub with `sorry`, and a `partial` or `unsafe` definition is rewritten as an ordinary one. Nothing counts as proved while one of these is reported. |
 
 When an issue is dealt with, add a `## Resolution` section saying what was done and move the file to
@@ -73,6 +73,18 @@ mathematics, a Lean idiom that keeps failing here, a definition that must be use
 build. One short rule per lesson, with the issue it came from. Every agent reads it at the start, and every
 sub-agent brief points to it. Keep it short: delete rules that no longer apply.
 
-The lead may also repair the tools in `tools/` when they are broken, and records the repair in an issue. One
-limit, which is absolute: nothing may loosen what the gate accepts. Never edit `tools/check.py` so that
-something counts as proved which did not before, and run its tests (`python3 tools/test_check.py`, about eight minutes) after any change to a tool.
+## The gate's own files
+
+The lead may repair a tool in `tools/` when it is broken, and only then: it crashes, or it refuses something
+for a reason that is plainly a defect of the program (it cannot parse a file Lean accepts, it fails on this
+operating system). A refusal you disagree with is not a defect. One limit is absolute: nothing may loosen what
+the gate accepts. Never edit `tools/check.py` so that something counts as proved, reviewed, translated or
+finished which did not before; never edit `tools/Text.lean` to change what a translator is shown.
+
+Every repair is recorded in an issue that quotes the failure and the change, and is followed by the gate's
+tests (`python3 tools/test_check.py`, about ten minutes), all of which must pass. The repair does not stay
+private: `--status` and the progress page compare `tools/` and `lean-toolchain` with the template the folder
+was copied from and name every file that differs, on the line beginning `NOTE`, for the mathematician and for
+anyone who checks the work later. The cover page and `HOW-TO-VERIFY.md` then say what was changed and why, and
+the final fresh-clone check is also run with the template's own tools (`docs/9-finishing.md`). So keep a repair
+as small as the defect.

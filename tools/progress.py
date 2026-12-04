@@ -20,7 +20,7 @@ many results the paper has (the rows of `RESULTS.md`), the review rows (`REVIEW.
 
 Run it after every closed item. It builds the project, so do not run it while another build is going in the same
 checkout."""
-import html, pathlib, sys, time
+import html, json, pathlib, re, sys, time
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import check
 
@@ -41,6 +41,7 @@ def pct(done, total):
 
 PAGE_HEAD = ['<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">',
      '<meta http-equiv="refresh" content="60"><title>Progress</title><style>',
+     '#age{display:block;margin:6px 0}#age.old{color:#b83232;font-weight:600;font-size:16px}',
      'body{font:16px/1.5 system-ui,sans-serif;max-width:860px;margin:28px auto;padding:0 16px;color:#111;background:#fafaf8}',
      '@media (prefers-color-scheme:dark){body{background:#111;color:#eee}.t{background:#333!important}td,th{border-color:#333!important}}',
      '.row{display:grid;grid-template-columns:minmax(0,1fr);gap:4px;margin:12px 0}.t{height:16px;background:#e3e2dd;border-radius:5px;overflow:hidden}',
@@ -49,18 +50,79 @@ PAGE_HEAD = ['<!doctype html><meta charset="utf-8"><meta name="viewport" content
      'code{font-size:13px;overflow-wrap:anywhere}.ok{color:#0b7a0b;font-weight:600}.warn{color:#b83232;font-weight:600}small{color:#777}',
      'pre{overflow:auto;font-size:13px}</style><h1>Progress</h1>']
 
+STALE_HOURS = 2
+def age_line(now):
+    """The line under the title: when the page was written, and, worked out in the browser each time the page
+    reloads, how long ago that was. A page that has not been rewritten for two hours belongs to a session that
+    has stopped: the page says so, and what to do."""
+    return (f'<small id="age" data-at="{int(time.time())}">Updated {now}. This page reloads itself every minute.</small>'
+            '<script>(function(){var e=document.getElementById("age"),m=Math.floor(Date.now()/60000-e.dataset.at/60);'
+            'var ago=m<1?"less than a minute ago":m<60?m+" minute"+(m==1?"":"s")+" ago":Math.floor(m/60)+" hour"+(m<120?"":"s")+" ago";'
+            f'if(m>={60 * STALE_HOURS}){{e.className="old";e.textContent="Last updated "+ago+". Nothing is being worked on now: '
+            'the session has stopped (a usage limit, a sleeping computer or a closed window). Nothing is lost. To go on, '
+            'open your agent in this folder and say \\"continue\\"."}'
+            'else{e.textContent=e.textContent.replace("This page","That was "+ago+". This page")}})()</script>')
+
+def noted(text, word):
+    """The line `Pace: …`, `Forecast: …` or `Stop at: …` that the lead keeps at the top of the handoff in NOTES.md."""
+    m = re.search(r"(?mi)^[ \t>*-]*\**" + word + r"\**[ \t]*:[ \t]*\**[ \t]*(\S.*)$", text)
+    return m.group(1).strip() if m else None
+
+def corrections(text):
+    """How many corrections to the paper NOTES.md lists under its heading "Corrections": the sub-headings there,
+    or else the list items."""
+    m = re.search(r"(?mis)^(#+)[ \t]*Corrections\b[^\n]*\n(.*?)(?=^#{1,6}[ \t]|\Z)", text)
+    if not m:
+        return 0
+    level = len(m.group(1))
+    body = re.search(r"(?mis)^#{%d}[ \t]*Corrections\b[^\n]*\n(.*?)(?=^#{1,%d}[ \t]|\Z)" % (level, level), text).group(1)
+    return len(re.findall(r"(?m)^#{%d,}[ \t]" % (level + 1), body)) or len(re.findall(r"(?m)^[-*][ \t]|^\d+[.)][ \t]", body))
+
+GAP = 90 * 60       # two runs of this script further apart than this are not one stretch of work
+def activity(done, total):
+    """Record this run in .check/activity.log (time, results proved, results in all) and return the working time
+    of the last days: [(day, hours worked, results proved that day)], newest first. Working time is the time
+    between runs of this script that are at most ninety minutes apart; the agents run it at the start of a
+    session and after every item, so that is the time a session was at work. It is a measure of time, not of
+    the plan's allowance: that is on the provider's usage page, and the two are to be read side by side."""
+    log = ROOT / ".check" / "activity.log"
+    log.parent.mkdir(exist_ok=True)
+    with log.open("a") as f:
+        f.write(f"{int(time.time())} {done} {total}\n")
+    rows = []
+    for line in log.read_text().splitlines():
+        try:
+            t, d, n = map(int, line.split())
+            rows.append((t, d, n))
+        except ValueError:
+            pass
+    days = {}
+    for (t0, d0, _), (t1, d1, _) in zip(rows, rows[1:]):
+        day = time.strftime("%Y-%m-%d", time.localtime(t1))
+        hours, proved = days.get(day, (0.0, 0))
+        days[day] = (hours + (t1 - t0 if t1 - t0 <= GAP else 0) / 3600, proved + max(d1 - d0, 0))
+    return [(day, *days[day]) for day in sorted(days, reverse=True)[:14] if days[day][0] >= 0.05 or days[day][1]]
+
 def main():
     now = time.strftime("%Y-%m-%d %H:%M %Z")
+    kept = ROOT / ".check" / "progress.last.json"
     try:
         S = check.survey(decls=True)
     except SystemExit as e:
+        # The page as it last was stays readable under the notice: a build that is broken for a minute, in the
+        # middle of an edit, must not blank the mathematician's page.
         err = str(e)[-1500:].replace(str(ROOT), ".").replace(str(pathlib.Path.home()), "~")   # nothing about this machine
-        why = ("The figures cannot be computed right now: the project does not build, or cannot be inspected (an "
-               "agent is probably in the middle of an edit). This page is rewritten as soon as it works again.")
-        (ROOT / "PROGRESS.md").write_text(f"# Progress\n\nUpdated {now}.\n\n**{why}**\n\n```\n{err}\n```\n")
-        (ROOT / "progress.html").write_text("\n".join(PAGE_HEAD + [
-            f"<small>Updated {now}. This page reloads itself every minute.</small>",
-            f'<p class="warn">{why}</p>', f"<pre>{html.escape(err)}</pre>"]))
+        why = ("The figures cannot be computed right now: the project does not build, or cannot be inspected "
+               "(an agent is probably in the middle of an edit). This page is rewritten as soon as it works again.")
+        try:
+            last = json.loads(kept.read_text())
+        except (OSError, ValueError):
+            last = {"md": [], "html": [], "at": None}
+        was = f" What follows is the page as it stood at {last['at']}." if last.get("at") else ""
+        (ROOT / "PROGRESS.md").write_text("\n".join(["# Progress", "", f"Updated {now}.", "", f"**{why}{was}**", "", "```", err,
+                                                     "```", ""] + last.get("md", [])))
+        (ROOT / "progress.html").write_text("\n".join(PAGE_HEAD + [age_line(now), f'<p class="warn">{why}{was}</p>',
+                                                                   f"<pre>{html.escape(err)}</pre>"] + last.get("html", [])))
         return
     bad, decls = S.problems, S.facts.decls
     papers = [P for P in S.papers if P.id != "example" or len(S.papers) == 1]
@@ -77,19 +139,56 @@ def main():
                 "file once more.")
     trouble = f"{len(bad)} problem(s) found: {check.tally(bad)}. Nothing counts as proved until they are removed."
 
-    md = ["# Progress", "", f"Updated {now}.", "", SOURCES, ""]
-    h = PAGE_HEAD + [f"<small>Updated {now}. This page reloads itself every minute.</small>", f"<p><small>{html.escape(SOURCES)}</small></p>"]
+    md, h = [], []                 # the page below its first lines (kept, for when the figures cannot be computed)
+    def say(line, cls=""):
+        md.extend([line, ""])
+        h.append(f'<p class="{cls}">{html.escape(line)}</p>' if cls else f"<p>{html.escape(line)}</p>")
+    note, changed = check.template_line()
+    if changed:
+        say(note, "warn")
+    if (ROOT / "MAIN-STATEMENTS.md").is_file():
+        say("MAIN-STATEMENTS.md, in this folder, has the main definitions and theorems as the Lean states them, translated "
+            "back into plain mathematics beside your own sentences. Comparing the two is the one check that is yours, and "
+            "the earlier a difference is found the less is spent on it.")
+    notes = {P.id: (P.dir / "NOTES.md").read_text(errors="replace") if (P.dir / "NOTES.md").is_file() else "" for P in papers}
+    for P in papers:
+        pace, forecast, stop = (noted(notes[P.id], w) for w in ("Pace", "Forecast", "Stop at"))
+        if pace or forecast or stop:
+            say(f"Paper {P.id}. " + (f"Pace: {pace.rstrip(chr(46))}. " if pace else "") + (f"Forecast: {forecast.rstrip(chr(46))}. " if forecast else "")
+                + (f"Asked to stop at: {stop.rstrip(chr(46))}. " if stop else "")
+                + "To change the pace, the scope or how long a session runs, say so to the agent "
+                  "(\"go slower\", \"work for three hours\", \"stop when the statements are frozen\").")
+    worked = activity(sum(P.counts[0] for P in papers), sum(P.total for P in papers))
+    if worked:
+        md += ["Working time, from this page's own record (set it beside the usage page of your plan):", ""]
+        md += [f"- {day}: about {hours:.1f} hours at work, {proved} result(s) proved" for day, hours, proved in worked] + [""]
+        h += ["<p>Working time, from this page's own record (set it beside the usage page of your plan):</p><ul>"]
+        h += [f"<li>{day}: about {hours:.1f} hours at work, {proved} result(s) proved</li>" for day, hours, proved in worked] + ["</ul>"]
     def hbar(label, done, total):
         w = 100 * done / total if total else 0
         return (f'<div class="row"><span>{html.escape(label)}</span><div class="t"><i style="width:{w:.1f}%"></i></div>'
                 f'<b>{done} of {total} ({pct(done, total)})</b></div>')
+    md += [SOURCES, ""]
+    h += [f"<p><small>{html.escape(SOURCES)}</small></p>"]
     if bad:
         md += [f"**{trouble}**", ""] + [f"- `{c}`" for c in bad] + [""]
         h += [f'<p class="warn">{trouble}</p><ul>'] + [f"<li><code>{html.escape(c)}</code></li>" for c in bad] + ["</ul>"]
     for P in papers:
         words = [P.status[n][0] for n in P.names]
         counts = P.counts
+        label = {}                              # the paper's own name for the result each claim states
+        for r in P.rows:
+            for n in r["names"]:
+                label.setdefault(n, r["label"])
         extra = []                              # what the bars leave out, in words
+        if P.scoped:
+            extra.append(f"PARTIAL SCOPE: {len(P.scoped)} result(s) of the paper are left out at your request and are not "
+                         f"being proved (sources/{P.id}/SCOPE.md): " + ", ".join(P.scoped[:12]) + (" …" if len(P.scoped) > 12 else "")
+                         + ". The bars count the other " + str(P.total) + ".")
+        found = corrections(notes[P.id])
+        if found:
+            extra.append(f"{found} possible correction(s) to the paper found so far: sources/{P.id}/NOTES.md, under "
+                         "\"Corrections\". They are leads found by agents, to be checked, not verdicts.")
         if P.table:
             extra.append(f"The results cannot be counted: {P.table}.")
         else:
@@ -117,12 +216,13 @@ def main():
         md += ["```", "", detail, "", final, ""]
         for line in extra:
             md += [line, ""]
-        md += ["| Result (Lean name) | Status | Note |", "|---|---|---|"]
-        md += [f"| `{n}` | {P.status[n][0]} | {P.status[n][1].replace('|', chr(92) + '|')} |" for n in P.names] + [""]
+        md += ["| Result | Lean name | Status | Note |", "|---|---|---|---|"]
+        md += [f"| {label.get(n, '').replace('|', chr(92) + '|')} | `{n}` | {P.status[n][0]} | {P.status[n][1].replace('|', chr(92) + '|')} |"
+               for n in P.names] + [""]
         h += [f"<h2>Paper {html.escape(P.id)}</h2>"] + [hbar(label, k, P.total) for label, k in zip(LABELS, counts)]
         h += [f"<p><small>{html.escape(detail)}</small></p>", f"<p>{html.escape(final)}</p>"]
-        h += [f"<p>{html.escape(line)}</p>" for line in extra] + ["<table><tr><th>Result</th><th>Status</th><th>Note</th></tr>"]
-        h += [f'<tr><td><code>{html.escape(n)}</code></td><td class="{"ok" if P.status[n][0] in ("PROVED", "DEFINED") else ""}">'
+        h += [f"<p>{html.escape(line)}</p>" for line in extra] + ["<table><tr><th>Result</th><th>Lean name</th><th>Status</th><th>Note</th></tr>"]
+        h += [f'<tr><td>{html.escape(label.get(n, ""))}</td><td><code>{html.escape(n)}</code></td><td class="{"ok" if P.status[n][0] in ("PROVED", "DEFINED") else ""}">'
               f'{P.status[n][0]}</td><td><small>{html.escape(P.status[n][1])}</small></td></tr>' for n in P.names] + ["</table>"]
     md += ["## What is left", "", "The part of the finishing list that a program can check (`python3 tools/check.py --status`):", ""]
     md += [f"- {w}" for w in left] if left else [all_done]
@@ -149,8 +249,9 @@ def main():
     h += ["<h2>Problems the agents have reported</h2>",
           f"<p>{len(open_issues)} open, {closed_issues} resolved. The lead agent works through the open ones on its own.</p><ul>"]
     h += [f"<li>{html.escape(title(p))}</li>" for p in open_issues] + ["</ul>"]
-    (ROOT / "PROGRESS.md").write_text("\n".join(md))
-    (ROOT / "progress.html").write_text("\n".join(h))
+    kept.write_text(json.dumps({"md": md, "html": h, "at": now}))
+    (ROOT / "PROGRESS.md").write_text("\n".join(["# Progress", "", f"Updated {now}.", ""] + md))
+    (ROOT / "progress.html").write_text("\n".join(PAGE_HEAD + [age_line(now)] + h))
     print("\n".join(md[:24]))
 
 if __name__ == "__main__":

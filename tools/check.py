@@ -6,8 +6,14 @@
     python3 tools/check.py <paper> --freeze NAME…       freeze these statements (after review, before proving)
     python3 tools/check.py <paper> --freeze-all         the same, for every claim not yet frozen
     python3 tools/check.py <paper> --refreeze NAME…     replace a frozen statement by a corrected, re-reviewed one
+    python3 tools/check.py <paper> --translate          write out the paper's main statements, as Lean holds them and with
+                                                        this project's names withheld, for the translation back into
+                                                        mathematics (THE MAIN STATEMENTS, below)
     python3 tools/check.py --todo                       the work queue: every unproved declaration in the project,
                                                         READY ones first (everything their statement mentions is proved)
+    … --brief                                           with `<paper>` or `--todo`: the short form for a run after every
+                                                        item. Claims that are PROVED or DEFINED are counted, not listed;
+                                                        the queue shows its first 30 READY items and the counts
     python3 tools/check.py --status                     is the whole work finished? Lists what is still missing
                                                         (the final check: slower, it takes nothing from earlier runs)
 
@@ -86,6 +92,10 @@ finished yet:`, one line per reason, then the problems, and exits 1:
   - REVIEW.md can be read and has the review row of every frozen statement;
   - FINAL-REVIEW.md and a report under second-opinion/ are on file for each paper, and the pages for the
     mathematician are written (a file with nothing in it does not count);
+  - for each paper, the main statements are named, written out by the gate and translated back, and
+    MAIN-STATEMENTS.md is about the statements as they are now (THE MAIN STATEMENTS, below);
+  - a paper with a row marked `out of scope:` has a SCOPE.md that records the mathematician's own words
+    (RESULTS, below);
   - every claim is declared under Papers/<Name>/ (or in Papers/<Name>.lean), and each Papers/<Name>/ has a
     Sanity.lean that declares at least one `example`, `theorem`, `lemma`, `def`, `instance` or `abbrev`
     (modifiers, attributes and `open … in` before it are fine) and imports a file of that paper (`Papers.<Name>`
@@ -93,6 +103,44 @@ finished yet:`, one line per reason, then the problems, and exits 1:
   - no open issue is about a statement, a definition or the paper;
   - nothing compiled from the project rests on `sorry`, the build warns of none, and the words `sorry` and
     `admit` are nowhere in the code of Library/ and Papers/.
+
+What `--status` prints when all of this holds says three more things, none of which stops it. A paper with rows
+`out of scope:` is never called plainly finished: the first line reads `Finished, for the part the mathematician
+asked for (PARTIAL SCOPE)` and names what was left out. A line per paper says how many of its statements were
+translated back for the mathematician's own check. And the last line says whether the gate's own files
+(tools/, lean-toolchain) are still those of the template the folder was copied from: the copy is made by one
+commit that moves LICENSE to docs/TEMPLATE-LICENSE (docs/0-start.md), so the commit before it is a commit of the
+public template, and the gate compares with that. Files that differ are named after the word `NOTE`, also under
+`Not finished yet` and on the progress page. This catches an honest repair that went too far; a gate changed on
+purpose can be changed to pass it too, which is why HOW-TO-VERIFY.md has a reader run the template's own tools.
+
+THE MAIN STATEMENTS. The mathematician's own check is to read the main statements, translated from the Lean back
+into mathematics by an agent that has not seen the paper, against the paper (docs/9-finishing.md). The gate ties
+that reading to what was proved:
+  - sources/<paper>/main.txt names the main statements, one Lean name per line as in claims.txt (`#` starts a
+    comment): the headline theorem, the main results, the main definitions. Each must be a claim that is frozen,
+    unchanged and backed by its review row.
+  - `--translate` writes sources/<paper>/back-translation/TEXT.md: these claims and every declaration of this
+    project under them (the same ones the fingerprint covers), lowest first, printed by Lean from the compiled
+    project (tools/Text.lean) and not copied from the source files. So `variable` lines, `open`, notation,
+    implicit arguments and coercions are all resolved, and what the translator reads is what the kernel checked.
+    Every name of this project is replaced by a placeholder (`Def3`, `Thm9`, `Structure5.field2`), long names of
+    bound variables by `a1`, `a2`, …, and docstrings and comments are not there at all: a name can tell the
+    translator what the paper meant, which is the one thing it must not know. LEAN.md is the same text under
+    the real names and NAMES.md the table of placeholders; both are for the page, not for the translator. If a
+    name of the project would still show, nothing is written.
+  - Each of the three files begins `Text version: <16 hex digits>`. The number covers the list in main.txt, the
+    fingerprint of each main statement (so its statement and every definition under it), tools/Text.lean, the
+    Lean version and the Mathlib version. The translator's answer is saved as it came in OUTPUT.md under the same
+    first line, and MAIN-STATEMENTS.md carries the line too and shows each main statement by its Lean name.
+  - `--status` and the progress page report, as reasons not to be finished: no main.txt; a name in it that is
+    not a reviewed, frozen claim; files that are missing or carry another version (a statement or a definition
+    changed after the translation: translate again); an OUTPUT.md that is missing or answers another version; a
+    MAIN-STATEMENTS.md that lacks the version line or one of the names. `--status` also has Lean write the three
+    files again and compares them with what is on disk, byte for byte: they are never edited.
+What the gate cannot check is that the translator was really given TEXT.md and nothing else, that OUTPUT.md is
+its answer unedited, and that the page says what the answer says. Those rest on the lead following
+docs/9-finishing.md, and LEAN.md is on the page so that the mathematician can look at the Lean itself.
 
 CLAIMS. sources/<paper>/claims.txt has one full Lean name per line. Blank lines and lines that begin with `#`
 are skipped. A name listed twice is an error: nothing is reported until it is removed. So is one declaration
@@ -184,6 +232,12 @@ out of the count only if its `Notes` cell begins with the marker `no claim:` or 
 then a colon; or the words alone), and its `Lean name` cell can be read. A sentence that begins with the words
 (`No claims are weakened here`, `Cited background, but the proof here is new`) is no marker. Such a row
 accounts for no claim.
+
+A third marker, `out of scope:`, is for a result of the paper that the mathematician has said need not be
+proved (to keep the work, and its cost, to a part of the paper). The row is left out of the count like the two
+above, with two differences: sources/<paper>/SCOPE.md must exist and hold the mathematician's words, and nothing
+that reports on the paper calls it finished without the words PARTIAL SCOPE and the rows left out. The marker
+is never the lead's to use for a result that turned out hard.
 
 A claim may be named by more than one row only when the later row restates the earlier result, and says so:
 its `Notes` cell begins with `same as`, followed by the label of the earlier row (its `Result` cell) or by the
@@ -599,7 +653,7 @@ def facts(claims, decls=False, todo=False, thorough=False, sweep=False):
                                      + ("FOLLOW-EVERY-PROOF\n" if thorough else ""))
     code, (log, messages) = run(["lake", "env", "lean", "--run", "tools/Facts.lean", ".check/facts.request"], apart=True)
     F = types.SimpleNamespace(modules={}, oleans={}, claims={}, nodes={}, decls={}, todo=[], axioms=[], followed=0,
-                              flags=[], rest=[], warned=warned, sources={})
+                              flags=[], rest=[], warned=warned, sources={}, mods=mods, consts={})
     consts, found, rest = {}, {}, []
     for line in log.split("\n"):
         w = line.split(" ")
@@ -621,7 +675,7 @@ def facts(claims, decls=False, todo=False, thorough=False, sweep=False):
         sys.exit("Could not inspect the project" + (f" (the compiled file of {missing[0]} is not inside this folder, "
                  "so the gate cannot replay it; leave lake's build folder where it is)" if missing and code == 0 else "")
                  + ":\n" + (messages + "\n".join(rest))[-3000:])
-    F.sources = tie(F)
+    F.sources, F.consts = tie(F), consts
     # A declaration's hash: SHA-256 of its canonical text, in which each mention of an auxiliary declaration
     # that Lean made up (`@name`, flagged by Facts.lean) is replaced by that declaration's own hash.
     aux = {n for n, c in consts.items() if c[0]} - {f[0] for f in found.values()}
@@ -676,7 +730,7 @@ def facts(claims, decls=False, todo=False, thorough=False, sweep=False):
             continue
         name, kind, module = found[i][:3]
         axioms, node = set(found[i][3:]), settle(consts[name][1])
-        F.claims[c] = {"kind": kind, "module": module, "open": "sorryAx" in axioms,
+        F.claims[c] = {"kind": kind, "module": module, "open": "sorryAx" in axioms, "name": name,
                        "nonstandard": sorted(a for a in axioms if a in own or a not in STANDARD | {"sorryAx"}),
                        "print": {"statement": fingerprint(node["parts"]), "depends": node["uses"]}}
         spelled.setdefault(name, []).append(c)
@@ -699,6 +753,176 @@ def reviewed_as(fact):
     """The fingerprint a review row must carry: the hash of the claim's lock entry, which covers the statement
     and, through the nodes, every definition under it."""
     return fingerprint(fact["print"])
+
+# --- the statements, written out to be translated back -----------------------------------------------------------
+# The one check that is the mathematician's own is to read what the main statements say, translated back from
+# Lean into plain mathematics by an agent that has not seen the paper, against the paper (docs/9-finishing.md).
+# That is worth as much as the text the translator was given. So the gate writes that text itself, from the
+# compiled declarations (tools/Text.lean), and ties everything that follows to it by one short number.
+
+BACK = "back-translation"
+BACK_FILES = ("TEXT.md", "LEAN.md", "NAMES.md")
+LEGEND = """This is Lean 4 with the Mathlib library. Each declaration below is printed as Lean itself holds it after
+reading the source: every variable is bound where it is used, coercions (`↑`, with the type coerced to) and
+the types of numerals are written out, and nothing is abbreviated by an `open` or a `variable`. Implicit and
+instance arguments are not printed, as usual; where one of them is filled by a declaration of this text, a
+line under the declaration says so. Names of the form `Def3`, `Thm9`,
+`Structure5`, `Structure5.field2`, `Class2`, `Inst4`, `Inductive7.ctor1`, `Const8` and `a1`, `a2`, … stand for
+names that are withheld; every other name is Lean's or Mathlib's own. `⋯` stands for a proof, and the
+statement it proves is written beside it. A line that begins with `--` under a declaration says something
+the printed text does not show. The declarations come lowest first: each uses only Mathlib and the ones
+above it."""
+
+def main_names(pdir):
+    """The names in sources/<paper>/main.txt, in order: the main statements, the ones translated back for the
+    mathematician. One Lean name per line, as in claims.txt; None if there is no such file."""
+    f = pdir / "main.txt"
+    if not f.is_file():
+        return None
+    lines = [l.strip() for l in f.read_text(encoding="utf-8-sig", errors="replace").splitlines()]
+    return list(dict.fromkeys(l for l in lines if l and not l.startswith("#")))
+
+def text_version(F, names):
+    """A short number for "these statements, as they are now": it changes when the list of main statements
+    changes, when the fingerprint of one of them changes (so: its statement, or any definition of this project
+    under it), and when what writes the text does (tools/Text.lean, the Lean version, Mathlib). The translator's
+    answer and MAIN-STATEMENTS.md carry it, which is how the gate knows that they are about the present
+    statements. Computing it needs no run of Lean beyond what the gate has done already."""
+    h = hashlib.sha256()
+    for f in ("tools/Text.lean", "lean-toolchain", "lake-manifest.json"):
+        h.update(hashlib.sha256((ROOT / f).read_bytes() if (ROOT / f).is_file() else b"").digest())
+    for n in names:
+        h.update(n.encode("utf-8") + b"\0" + reviewed_as(F.claims[n]).encode() + b"\n")
+    return h.hexdigest()[:16]
+
+def written_out(F, names):
+    """The claims `names` and every declaration of this project under them, written out by Lean
+    (tools/Text.lean): (the text with placeholders for this project's names, the text with the real names,
+    rows of (placeholder, kind, name as tools/Facts.lean writes it, name as Lean prints it) for every name that
+    was replaced). "Under them" is what the fingerprint
+    covers: the same walk, from the same answer of tools/Facts.lean."""
+    order, seen = [], set()
+    for c in names:
+        stack = [(F.claims[c]["name"], False)]
+        while stack:                                # lowest first, without recursion
+            n, done = stack.pop()
+            if done:
+                if not F.consts[n][0]:              # (what Lean made up, `match_1` and the like, is not written out)
+                    order.append(n)
+            elif n not in seen:
+                seen.add(n)
+                stack.append((n, True))
+                stack.extend((d, False) for d in reversed(F.consts[n][2]) if d not in seen)
+    d = ROOT / ".check"; d.mkdir(exist_ok=True)
+    (d / "text.request").write_text("".join(f"IMPORT {m}\n" for m in F.mods) + "".join(f"PRINT {n}\n" for n in order)
+                                    + "ANON .check/text.anon\nREAL .check/text.real\n")
+    code, (log, messages) = run(["lake", "env", "lean", "--run", "tools/Text.lean", ".check/text.request"], apart=True)
+    lines = log.split("\n")
+    if code != 0 or "DONE" not in lines:
+        sys.exit("Could not write out the statements (tools/Text.lean):\n" + (messages + log)[-3000:])
+    leaks = [l.split(" ", 1)[1] for l in lines if l.startswith("LEAK ")]
+    if leaks:
+        sys.exit("Could not write out the statements with their names withheld: the text Lean printed still shows "
+                 + ", ".join(leaks[:8]) + (" …" if len(leaks) > 8 else "") + ". Nothing was written. (Two known causes. A "
+                 "declaration with no namespace whose name is also the name of a bound variable: put the paper's "
+                 "declarations in a namespace. A helper declaration that Lean shows by name inside a statement: "
+                 "state it so that the helper is not needed, or file an issue of kind \"environment\" with this message, "
+                 "docs/7-issues.md.)")
+    rows = [tuple(w[1:]) for w in (l.split(" ", 4) for l in lines) if w[0] == "NAME" and len(w) == 5]
+    return (d / "text.anon").read_text(), (d / "text.real").read_text(), rows
+
+def translation(F, names):
+    """What `--translate` writes into sources/<paper>/back-translation/: (text version, {file name: contents})."""
+    version = text_version(F, names)
+    anon, real, rows = written_out(F, names)
+    head = f"Text version: {version}\n\n"
+    fence = lambda body: "````lean\n" + body.rstrip("\n") + "\n````\n"
+    main = {F.claims[n]["name"] for n in names}
+    what = lambda kind, token: ("a part of the declaration it is named after" if kind == "part" else
+                                "a main statement" if token in main else "under a main statement")
+    table = ("| Placeholder | Name in Lean | What it is |\n|---|---|---|\n"
+             + "".join(f"| `{ph}` | `{name}` | {what(kind, token)} |\n" for ph, kind, token, name in rows))
+    return version, {"TEXT.md": head + LEGEND + "\n\n" + fence(anon),
+                     "LEAN.md": head + "The same declarations under this project's own names, as Lean holds them. Written by "
+                                "`tools/check.py --translate`; do not edit.\n\n" + fence(real),
+                     "NAMES.md": head + "Which name each placeholder of TEXT.md stands for. Not for the translator. Written by "
+                                 "`tools/check.py --translate`; do not edit.\n\n" + table}
+
+def translatable(P_names, status_of, lock, F, rows, names):
+    """Why the main statements cannot be written out yet, as a list of reasons; empty when they can."""
+    why = []
+    for n in names:
+        fact = F.claims.get(n) if n in P_names else None
+        if n not in P_names:
+            why.append(f"{n} is not listed in claims.txt: a main statement is one of the paper's claims, spelled as there")
+        elif fact is None:
+            why.append(f"{n} is listed in claims.txt but is not a declaration of the project")
+        elif frozen(lock.claims.get(n)) != fact["print"] or unreviewed(n, fact, rows):
+            why.append(f"{n} is not reviewed and frozen in its present form: only a statement that has passed its "
+                       "review is translated back")
+    return why
+
+def untranslated(P, F, lock, thorough):
+    """Why the back-translation of paper `P` does not stand for its present statements, as reasons; empty when it
+    does. The everyday check compares the text version; the final check (`thorough`) also has Lean write the
+    text again and compares every file with what is on disk."""
+    names, where = main_names(P.dir), f"sources/{P.id}/{BACK}"
+    redo = f"run `python3 tools/check.py {P.id} --translate` and have the new TEXT.md translated (docs/9-finishing.md)"
+    if not names:
+        return [f"paper {P.id}: no main statements are named for the mathematician's own check: list the headline "
+                f"theorem, the main results and the main definitions in sources/{P.id}/main.txt, one Lean name per line, "
+                f"then {redo}"]
+    bad = translatable(set(P.names), P.status, lock, F, P.reviews, names)
+    if bad:
+        return [f"paper {P.id}: sources/{P.id}/main.txt: {bad[0]}" + (f" (and {len(bad) - 1} more)" if len(bad) > 1 else "")]
+    version = text_version(F, names)
+    have = {f: (P.dir / BACK / f).read_text(errors="replace") if (P.dir / BACK / f).is_file() else None for f in BACK_FILES}
+    if any(v is None or not v.startswith(f"Text version: {version}\n") for v in have.values()):
+        return [f"paper {P.id}: {where}/ does not hold the main statements as they are now (text version {version}): {redo}"]
+    why = []
+    if thorough:
+        fresh = translation(F, names)[1]
+        edited = [f for f in BACK_FILES if have[f] != fresh[f]]
+        if edited:
+            why.append(f"paper {P.id}: {where}/{edited[0]} is not what the gate writes for the present statements (these "
+                       f"files are never edited): run `python3 tools/check.py {P.id} --translate` again. If the translator "
+                       "was given a text that differs from the one written now in more than the names of bound "
+                       "variables, have the new TEXT.md translated")
+    answer = P.dir / BACK / "OUTPUT.md"
+    if not (written(answer) and f"text version: {version}" in answer.read_text(errors="replace").lower()):
+        why.append(f"paper {P.id}: {where}/OUTPUT.md, the translator's answer to the present TEXT.md, is not on file: it is "
+                   f"the answer as it came, under a first line `Text version: {version}`")
+    page = ROOT / "MAIN-STATEMENTS.md"
+    text = page.read_text(errors="replace") if page.is_file() else ""
+    absent = [n for n in names if n not in text]
+    if text.strip() and (f"text version: {version}" not in text.lower() or absent):
+        why.append(f"paper {P.id}: MAIN-STATEMENTS.md is not about the present statements: it must carry the line `Text "
+                   f"version: {version}`" + (f" and show every main statement by its Lean name (missing: {', '.join(absent[:5])})"
+                                              if absent else "") + ". Write it again from the new OUTPUT.md")
+    return why
+
+def translate(pdir, F, lock, rows, claims):
+    """`--translate`: write out the main statements of a paper for the translator."""
+    names = main_names(pdir)
+    if not names:
+        sys.exit(f"No main statements named. List them in sources/{pdir.name}/main.txt, one Lean name per line (lines "
+                 "starting with `#` are comments): the headline theorem, the main results and the main definitions, "
+                 "the ones the mathematician will compare with the paper.")
+    bad = translatable(set(claims), None, lock, F, rows, names)
+    for why in bad:
+        print(f"REFUSED      {why}")
+    if bad:
+        sys.exit(1)
+    version, files = translation(F, names)
+    (pdir / BACK).mkdir(exist_ok=True)
+    for name, text in files.items():
+        (pdir / BACK / name).write_text(text)
+    where = f"sources/{pdir.name}/{BACK}"
+    print(f"wrote {where}/TEXT.md, LEAN.md and NAMES.md for {len(names)} main statement(s) and the definitions under "
+          f"them.\nText version: {version}\n\nNext (docs/9-finishing.md, \"The main statements, translated back\"): give the "
+          f"contents of TEXT.md, and nothing else of this project, to a fresh translator; save its answer, as it came, "
+          f"in {where}/OUTPUT.md under a first line `Text version: {version}`; write MAIN-STATEMENTS.md from that, with "
+          "the same line in it.")
 
 # --- problems that concern the whole project --------------------------------------------------------------------
 
@@ -755,6 +979,11 @@ def replay(F, cache=True):
         for m, (code, log) in pool.map(one, todo):
             if code == 0:
                 passed[m] = keys[m]
+            elif code < 0 or code in (137, 143):
+                # Stopped from outside (a signal): on a small computer that is the system running out of memory.
+                failures.append(f"UNCHECKED    {m}   (the kernel replay did not finish: the system stopped it, most likely "
+                                "because the computer ran out of memory. This says nothing about the proofs: close other "
+                                "programs or run fewer agents at once, and run the gate again)")
             else:
                 why = " ".join(l.strip() for l in log.strip().splitlines()[-6:])[:400] or f"the replay exited with code {code}"
                 failures.append(f"UNCHECKED    {m}   (failed the independent kernel replay: {why})")
@@ -1327,6 +1556,10 @@ def tables(text):
 # words is a sentence about a result and no marker: `No claims are weakened here`, `No claim of optimality is
 # made`, `Cited background, but the proof here is new`.
 EXEMPT = re.compile(r"(?:no claim|cited background)_{0,2}(?::|\.?$)")
+# A third marker, `out of scope:`, leaves out a result that the mathematician has said need not be proved. It is
+# theirs alone to use: the gate asks for sources/<paper>/SCOPE.md, which quotes what they said, and never says
+# plain "finished" for a paper with such rows.
+SCOPED = re.compile(r"out of scope_{0,2}(?::|\.?$)")
 
 def results(pdir):
     """The paper's results, from sources/<paper>/RESULTS.md: (rows, error). Each row is a dict with `label`
@@ -1369,7 +1602,9 @@ def results(pdir):
             label = plain[label_at] if label_at is not None and len(plain) > label_at else next((c for k, c in enumerate(plain) if k != name_at and c), "")
             rows.append({"label": label or f"the row at line {i}", "names": names or [], "odd": names is None, "line": i,
                          "notes": notes, "exempt": bool(EXEMPT.match(notes)) and names is not None,
-                         "near": notes.startswith(("no claim", "cited background")) and not EXEMPT.match(notes)})
+                         "scoped": bool(SCOPED.match(notes)) and names is not None,
+                         "near": notes.startswith(("no claim", "cited background", "out of scope"))
+                                 and not EXEMPT.match(notes) and not SCOPED.match(notes)})
     if bad:
         i, what = min(bad)
         return [], f"{where}, line {i}: {what} {advice}"
@@ -1440,10 +1675,10 @@ def survey(cache=True, decls=False):
     dirs = [f.parent for f in sorted((ROOT / "sources").glob("*/claims.txt"))]
     names = {d: claim_names(d) for d in dirs}
     F = facts([n for d in dirs for n in names[d]], decls=decls, thorough=not cache, sweep=True)
-    S = types.SimpleNamespace(facts=F, problems=problems(F, cache), papers=[])
+    S = types.SimpleNamespace(facts=F, problems=problems(F, cache), papers=[], thorough=not cache)
     for d in dirs:
         lock, rows = read_lock(d), reviews(d)
-        P = types.SimpleNamespace(id=d.name, dir=d, names=names[d], reviews=rows,
+        P = types.SimpleNamespace(id=d.name, dir=d, names=names[d], reviews=rows, lock=lock,
                                   status={n: status(F, lock, n, S.problems, rows) for n in names[d]})
         P.done = [n for n in P.names if P.status[n][0] in ("PROVED", "DEFINED")]
         # Reviewed and frozen: frozen, unchanged since, and the review row for exactly that statement is on file.
@@ -1451,7 +1686,8 @@ def survey(cache=True, decls=False):
                       and not unreviewed(n, F.claims[n], rows)]
         P.frozen = [n for n in P.names if F.claims[n] and frozen(lock.claims.get(n))]
         listed, P.table = results(d)
-        P.rows = [r for r in listed if not r["exempt"]]
+        P.rows = [r for r in listed if not r["exempt"] and not r["scoped"]]
+        P.scoped = [r["label"] for r in listed if r["scoped"]]      # left out at the mathematician's request
         first = {}                                  # for each claim, the first row that names it
         for r in P.rows:
             stray = [n for n in r["names"] if n not in P.status]
@@ -1472,7 +1708,8 @@ def survey(cache=True, decls=False):
                                    f"Notes with `same as {label}`; if not, it needs a claim of its own")
             for n in r["names"]:
                 first.setdefault(n, r)
-            marker = (" (to leave a row out of the count, begin its Notes with `no claim:` or `cited background:`)"
+            marker = (" (to leave a row out of the count, begin its Notes with `no claim:` or `cited background:`; "
+                      "`out of scope:` is for a result the mathematician has said need not be proved)"
                       if r["near"] else "")
             r["why"] = ("its `Lean name` cell holds more than Lean names: write only the names there, each between "
                         "backticks, with commas between them, and put anything else in Notes" if r["odd"]
@@ -1577,6 +1814,11 @@ def unfinished(S):
         elif gap:
             why.append(f"paper {P.id}: {len(gap)} frozen claim(s) with no review row for the frozen statement in "
                        f"REVIEW.md (Faithful, with the fingerprint from --fingerprint): " + some(gap))
+        if P.scoped and not written(P.dir / "SCOPE.md"):
+            why.append(f"paper {P.id}: {len(P.scoped)} row(s) of RESULTS.md are marked `out of scope:` ({some(P.scoped)}), but "
+                       f"sources/{P.id}/SCOPE.md is missing. Only the mathematician narrows what is to be proved: that file "
+                       "quotes what they said, with the date; without it every result of the paper is in scope")
+        why += untranslated(P, F, P.lock, S.thorough)
         if not written(P.dir / "FINAL-REVIEW.md"):
             why.append(f"paper {P.id}: no final review on file (sources/{P.id}/FINAL-REVIEW.md)")
         if not any(written(f) for f in (P.dir / "second-opinion").rglob("*")):
@@ -1624,16 +1866,68 @@ def unfinished(S):
         why.append(f"{n} `sorry` or `admit` left in the text of Library/ or Papers/")
     return why
 
+# --- the gate's own files ---------------------------------------------------------------------------------------
+
+def template():
+    """Whether the gate's own files are still those of the template this folder was copied from:
+    (commit, changed files), with commit None when that cannot be told.
+
+    A copy is made by `git clone` of the template followed by one commit that moves LICENSE to
+    docs/TEMPLATE-LICENSE (docs/0-start.md), so the commit before that one is the template, and it is a commit
+    of the public repository, which anyone can look up. This is a check on honest repairs: a gate that was
+    changed on purpose can be changed to pass it too. Whoever needs more runs the template's own tools over the
+    project (HOW-TO-VERIFY.md)."""
+    code, (out, _) = run(["git", "log", "--diff-filter=A", "--format=%H", "--", "docs/TEMPLATE-LICENSE"], apart=True)
+    if code != 0 or not out.split():
+        return None, []
+    code, (parent, _) = run(["git", "rev-parse", "--verify", "-q", out.split()[-1] + "^"], apart=True)
+    if code != 0 or not parent.strip():
+        return None, []
+    code, (out, _) = run(["git", "diff", "--name-only", parent.strip(), "--", "tools", "lean-toolchain"], apart=True)
+    code2, (more, _) = run(["git", "ls-files", "--others", "--exclude-standard", "--", "tools"], apart=True)    # files added since
+    if code != 0 or code2 != 0:
+        return None, []
+    return parent.strip(), sorted({l for l in (out + "\n" + more).split("\n") if l.strip()})
+
+def template_line():
+    """One sentence on the gate's own files, for `--status` and the progress page; and whether they are changed."""
+    commit, changed = template()
+    if commit is None:
+        return ("The gate could not compare its own files with the template: this folder's git history does not show "
+                "the commit it was copied from.", False)
+    if changed:
+        return (f"NOTE: the gate's own files differ from the template this folder was copied from (commit {commit[:12]}): "
+                + ", ".join(changed[:6]) + (" …" if len(changed) > 6 else "") + ". A result checked by a changed gate is "
+                "checked again with the template's own tools before it is relied on (HOW-TO-VERIFY.md).", True)
+    return f"The gate's own files (tools/, lean-toolchain) are those of the template at commit {commit[:12]}.", False
+
+def finished_line(S):
+    """What `--status` says when nothing is left: never plain "finished" for a paper that was narrowed."""
+    papers = [P for P in S.papers if P.id != "example"]
+    narrowed = [P for P in papers if P.scoped]
+    back = "; ".join(f"paper {P.id}: {len(main_names(P.dir) or [])} of {len(P.names)} statements translated back for the "
+                     "mathematician's own check" for P in papers)
+    if narrowed:
+        left = "; ".join(f"paper {P.id}: {P.total} of {P.total + len(P.scoped)} results proved, {len(P.scoped)} left out "
+                         f"({', '.join(P.scoped[:8])}{' …' if len(P.scoped) > 8 else ''})" for P in narrowed)
+        head = ("Finished, for the part the mathematician asked for (PARTIAL SCOPE): every result in scope is proved, the "
+                f"reviews are on file and the pages are written. Left out at their request, and not proved: {left}.")
+    else:
+        head = "Finished: every result of every paper is proved, the reviews are on file and the pages are written."
+    return head + "\n" + back + ".\n" + template_line()[0]
+
 # --- commands ---------------------------------------------------------------------------------------------------
 
-def todo():
-    """Every declaration in Library/ and Papers/ whose own proof contains `sorry`, split into READY and WAITING."""
+def todo(brief=False):
+    """Every declaration in Library/ and Papers/ whose own proof contains `sorry`, split into READY and WAITING.
+    With `brief`, the first thirty READY ones and the two counts: on a large project the whole queue is
+    thousands of lines, read again after every item."""
     rows = [(n, m, w) for n, m, w in facts([], todo=True).todo if m.split(".")[0] in ("Library", "Papers")]
     ready = sorted((m, n) for n, m, w in rows if not w)
     waiting = sorted((m, n, w) for n, m, w in rows if w)
-    for m, n in ready:
+    for m, n in ready[:30] if brief else ready:
         print(f"READY    {n}   ({m})")
-    for m, n, w in waiting:
+    for m, n, w in [] if brief else waiting:
         print(f"WAITING  {n}   ({m}; its statement mentions unproved: {', '.join(w)})")
     print(f"\n{len(ready)} ready, {len(waiting)} waiting")
 
@@ -1677,14 +1971,16 @@ def main():
     act.add_argument("--freeze-all", action="store_true")
     act.add_argument("--todo", action="store_true")
     act.add_argument("--status", action="store_true")
+    act.add_argument("--translate", action="store_true")
+    ap.add_argument("--brief", action="store_true")
     a = ap.parse_args()
     if a.todo:
-        return todo()
+        return todo(a.brief)
     if a.status:
         S = survey(cache=False)
         why = unfinished(S)
-        print("Not finished yet:\n" + "\n".join("  - " + w for w in why) if why else
-              "Finished: every result of every paper is proved, the reviews are on file and the pages are written.")
+        note, changed = template_line()
+        print("Not finished yet:\n" + "\n".join("  - " + w for w in why) + ("\n" + note if changed else "") if why else finished_line(S))
         if S.problems:
             print("\nThe problems reported by the gate:\n" + "\n".join(S.problems))
         sys.exit(1 if why else 0)
@@ -1703,6 +1999,8 @@ def main():
     if a.freeze or a.refreeze or a.freeze_all:
         chosen = a.freeze or a.refreeze or [n for n in names if not frozen(lock.claims.get(n))]
         return freeze(pdir, F, chosen, again=bool(a.refreeze))
+    if a.translate:
+        return translate(pdir, F, lock, reviews(pdir), names)
 
     bad, rows = problems(F), reviews(pdir)
     for line in bad:
@@ -1711,7 +2009,8 @@ def main():
     for n in names:
         word, note = status(F, lock, n, bad, rows)
         counts[word] = counts.get(word, 0) + 1
-        print(f"{word:<12} {n}" + (f"   ({note})" if note else ""))
+        if not (a.brief and word in ("PROVED", "DEFINED")):
+            print(f"{word:<12} {n}" + (f"   ({note})" if note else ""))
     unsigned = sum(1 for n in names if not frozen(lock.claims.get(n)))
     print(f"\n{a.paper}: " + ", ".join(f"{v} {k.lower()}" for k, v in sorted(counts.items())) +
           f" of {len(names)} claims; {unsigned} not yet frozen")

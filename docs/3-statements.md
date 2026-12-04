@@ -55,6 +55,7 @@ Each of these has produced a wrong statement in real projects.
 | "Metric space", "distance" | A distance defined as an infimum (over chains, paths, couplings) is +∞ where there is nothing to take the infimum over: the honest structure is an extended metric space | State the extended form, and separately where the distance is finite |
 | Refuting through a junk value | "The printed statement is false" proved via "the Bochner integral of a non-integrable function is 0" is true in Lean and unconvincing | Also state the refutation convention-free (`∫⁻ … = ∞`) and cite that form |
 | `{M : Type}` in a statement | Fixes the universe; the result does not apply to types in higher universes | Write `{M : Type*}` |
+| `opaque`, and constants nothing is known about | A constant declared `opaque`, or taken from a structure field or an existential with no property attached, stands for nothing in particular: a theorem about it says only that some such thing exists. The gate does not flag it | Define the paper's objects by `def` with their real definition; where a statement is about "the" object of a construction, state the property that pins it down |
 | An "iff" or existential over a possibly empty type | False or vacuous in the empty corner (empty set, empty interval, no such object in small dimension) | Test every bridge statement on the empty and degenerate cases before sending it to a prover |
 
 ## Test each statement
@@ -111,12 +112,20 @@ Give the reviewer the paper's TeX and the Lean files, not your `NOTES.md`, with 
 > **Faithful**, **Faithful to a documented correction**,
 > **Differs** (say how), or **Cannot tell** (say what is unclear). Form your verdicts before reading any notes.
 
-Ask the reviewer for the **exact Lean text** of every change it wants: matching it saves rounds, but every new
-or changed statement is still reviewed. A row records only the verdict that a review gave for the statement
+Ask the reviewer for the **exact Lean text** of every change it wants, so that there is no doubt what it
+meant. Using that text does not make the result reviewed: every new or changed statement goes to a reviewer
+again, in the form it finally has. A row records only the verdict that a review gave for the statement
 with that fingerprint (the reviewer's, or in the last case above your own separate pass). Never record
 `Faithful` for a statement that has not been reviewed in that form, even one copied word for word from the
 reviewer, or one changed to answer a "Differs" or "Cannot tell". A new statement added beside an old one leaves
 the old one's verdict as it was.
+
+**Keep what the reviewer wrote.** Save each reviewer's answer, as it came, in `sources/<id>/reviews/` (one file
+per review, named by date and section: `2026-12-04-section-2.md`), with the brief it was given and the
+fingerprints it was shown, and name that file in the `Notes` cell of every row that rests on it. The gate reads
+only the row; the file is what lets a later reviewer, the mathematician, or anyone who doubts a verdict see
+that a review of that statement took place and what it said. A row with no review on file behind it is a row
+you wrote yourself.
 
 Write the verdicts to `sources/<id>/REVIEW.md` as a table with one row per result, each with the fingerprint of
 the statement that was reviewed. `python3 tools/check.py <id> --fingerprint` prints the fingerprint of every

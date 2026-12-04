@@ -18,6 +18,12 @@ and the state of the work is in the files, not in the conversation, so a new ses
 one stopped. You are not asked mathematical or technical questions. Ask "how is it
 going?" whenever you like.
 
+One thing is yours to do, and it is worth doing early. When the agent has written your definitions and theorems
+in Lean and had them reviewed, and before it spends days proving them, it puts them in `MAIN-STATEMENTS.md`,
+translated back into ordinary mathematics beside your own sentences, and tells you. Read that page against
+your paper. If a statement is not what you meant, say so: that is the cheapest moment to find out. The work
+does not wait for you, and the page is written again at the end for the statements as they finally stand.
+
 **For the agent.** If a user gave you this repository and a paper, read `docs/0-start.md` now and do what it
 says. Do not ask the user to run anything.
 
@@ -31,11 +37,32 @@ says. Do not ask the user to run anything.
 - **Permissions.** Your agent asks before it runs commands unless you have told it not to. Setting up needs the
   network and puts Lean in `~/.elan`, so expect to approve that once. After that the work needs only its own
   folder and downloads of papers, and it only gets anywhere unattended if it may do those without asking each
-  time: choose the setting in your agent that allows that and no more.
+  time: choose the setting in your agent that allows that and no more. As of December 2026 those are:
+  in Claude Code, the sandbox (`/sandbox`) with sandboxed commands approved automatically, and the "accept
+  edits" mode; in Codex, `Auto` under `/permissions`, with network access for the workspace allowed; in
+  Antigravity, the `Auto` permission preset with the terminal sandbox on. With a sandbox, expect to approve
+  each download site once (GitHub, Lean's servers, arXiv). Do not choose the settings that switch every check
+  off (`bypassPermissions`, `Full access`, `Turbo`). These names change; if yours differ, ask the agent "which
+  setting lets you work inside this folder without asking, and nothing more?". The agent tells you at the start
+  which setting it is running under. The runs this method was developed on were not sandboxed; if a sandbox
+  stops something the work needs, the agent says what.
 - **Cost.** Use a subscription with a fixed allowance. This work uses a great deal of it: a hard paper can take
-  a week or more of the largest plan's allowance, and on a smaller plan you should say "go slower" at the start.
-  If your agent is billed by use (an API key) instead, nothing limits what this can spend, so do not run it that
-  way without a spending limit. Say "go faster" if you need your allowance for nothing else.
+  a week or more of the largest plan's allowance. If your agent is billed by use (an API key) instead, nothing
+  limits what this can spend, so do not run it that way without a spending limit. The agent cannot see how much
+  of your allowance is left; you can, on your plan's usage page. What you control, by saying it at the start or
+  at any time:
+  - *the first step only*: "stop when the statements are frozen". You get your main statements as the Lean has
+    them, to read against your paper, for a small part of the whole cost, and decide then whether to go on;
+  - *how long*: "work for three hours", "stop at six";
+  - *how fast*: "go slower" (one agent at a time, the right choice on a smaller plan) or "go faster";
+  - *how much of the paper*: "only Sections 1 to 3", "only Theorem 1.2 and what it needs". The result is then
+    reported everywhere as partial, with what was left out named;
+  - *how much review at the end*: three rounds by default; "one review round is enough", or "another round".
+
+  The progress page shows the hours the agents have been at work each day, the results proved in them, and a
+  forecast of what is left.
+- **Your computer.** A Mac or Linux machine with about 11 GB of free disk. 16 GB of memory is comfortable; with
+  8 GB say "go slower", which keeps it to one compilation at a time.
 - **Where your paper goes.** It is sent to the company whose agent you use, as the agent reads it. Look at one
   setting in your account: whether your conversations may be used to train future models (Claude: Settings →
   Privacy; ChatGPT: Settings → Data controls; Google: your account's privacy settings for Gemini).
@@ -48,12 +75,19 @@ You never need to type a command; to change anything below, say so to the agent 
   work happens there.
 - **Lean.** It installs Lean's toolchain manager (`elan`, in `~/.elan`; the installer adds one line to your
   shell's start-up file) and downloads the Mathlib library into the folder: about 10 GB in all and about ten
-  minutes, once.
+  minutes, once. The download also leaves about half a gigabyte of archives in `~/.cache/mathlib`. If a small
+  program needs a Python package, it is installed inside the folder, not into your system.
+- **Other people's Lean code.** If your paper builds on theory that an open-source Lean library already has,
+  the agent may copy files from that library into the folder and compile them. Compiling Lean code can run
+  code. The agent is told to read such files first and the gate scans them, but this is the one place where
+  code from a third party runs on your computer.
 - **Nothing in the background.** The work runs only inside the sessions you open. No program, timer, login item
   or service is left behind, and nothing starts by itself: when a session ends, everything stops.
-- **Seeing what it is doing.** Open `progress.html` in the folder, or ask the agent.
+- **Seeing what it is doing.** Open `progress.html` in the folder, or ask the agent. The page says when it
+  was last updated; if that was more than two hours ago, it tells you that the session has stopped and that
+  "continue" resumes it.
 - **Stopping.** Say "stop", or interrupt or close the session. To remove everything, delete the folder (and
-  `~/.elan`, with that one line, if you do not want Lean).
+  `~/.elan` with that one line, and `~/.cache/mathlib`, if you do not want Lean).
 - **No copy anywhere else.** Your copy stays on your computer. If you want a backup, say "back this up to a
   private GitHub repository".
 
@@ -66,7 +100,11 @@ stated and proved too. The method was developed on real research papers.
 For scale: the first full run of this method took a hard research paper of a few dozen pages from an empty
 folder to done in a few days, ending with about five times as many proved statements as the paper has numbered
 results, and used a little over one week's allowance of Claude's Ultra plan. That run used an earlier version
-of this template, in which a script started the sessions one after another; in this version you open them.
+of this template, in which a script started the sessions one after another; in this version you open them. In
+its present form the template has been run from start to finish, with each of the three agents, only on a short
+note that took one or two sessions. A paper that needs many sessions has not yet been done this way, so on a
+long paper you are among the first: look at the progress page now and then, and say "continue" when it tells
+you the session has stopped.
 
 - **Kernel checking.** A result counts as proved only when Lean's kernel has checked its proof down to Lean's
   three standard axioms. The gate (`tools/check.py`) does not take the compiling session's word for that: it
@@ -83,12 +121,24 @@ of this template, in which a script started the sessions one after another; in t
 - **What a finished run establishes.** That every proved Lean theorem follows from Lean's three standard
   axioms: the kernel has checked it. Whether the Lean definitions and statements say what your paper says is
   not something Lean can check. That rests on repeated adversarial review by agents, which catches a great deal
-  and can still share blind spots. So the run ends with `MAIN-STATEMENTS.md`: your main definitions and theorems
+  and can still share blind spots. So there is `MAIN-STATEMENTS.md`: your main definitions and theorems
   as the Lean states them, translated back into plain mathematics by an agent that never saw your paper, beside
   your own sentences. Comparing the two is the one check that is yours to make. When you describe the result to
   others, say that agents wrote the formalization, and link the repository so that the statements can be
   inspected. Before announcing a paper as formally verified, consider asking someone who reads Lean to look at
-  the main definitions and statements; they are a small part of the code.
+  the main definitions and statements; they are a small part of the code, and the page has them folded under
+  each translation.
+- **What your own check rests on.** The page is worth reading only if it is about the statements that were
+  proved, so the gate ties the two together. The text given to the translator is written by the gate itself
+  from what Lean compiled, not prepared by the agent: every definition under your main statements is in it,
+  spelled out in full, with the names the agent chose replaced by neutral ones so that a name cannot suggest
+  what was meant. The translator's answer is kept as it came. If a main statement, or any definition under it,
+  changes afterwards, the gate reports that the page is out of date and does not call the work finished until
+  the translation has been made again. When it does say finished, it also says how many of your statements
+  were translated back, whether part of the paper was left out, and whether its own program files are still
+  those of this template. What stays on trust: that the agent gave the translator that text and nothing else,
+  and copied the answer to the page without changing it. The agent's instructions require both, and the
+  pieces are on file for anyone to compare (`sources/<id>/back-translation/`).
 - **Pages for you.** When it is done, the top level of the repository has plain-language pages: the main
   statements translated back, what was found in your paper, how to read the Lean statements without knowing
   Lean, how to check everything on your own computer, which results were proved by a different route, and
@@ -120,12 +170,12 @@ of this template, in which a script started the sessions one after another; in t
 | `docs/` | Privacy, set-up, the workflow, how to state results, how to prove them, how to build background theory, models and pace, how a paper is finished and handed over |
 | `Papers/<Name>/` | The Lean for one paper: definitions, the paper's results, intermediate lemmas |
 | `Library/` | Definitions and lemmas shared between papers |
-| `sources/<arXiv id>/` | The downloaded paper and what it relies on (not committed); the results table, blueprint, notes and reviews |
+| `sources/<arXiv id>/` | The downloaded paper and what it relies on (not committed); the results table, blueprint, notes, reviews, and the main statements as given to the translator with its answer |
 | `PROGRESS.md`, `progress.html` | Where things stand and what is left |
-| `tools/check.py` | The gate: which results are proved, which are open, whether a statement or a definition under it was altered, what is left before the paper is done; and the work queue |
+| `tools/check.py` | The gate: which results are proved, which are open, whether a statement or a definition under it was altered, what is left before the paper is done; the work queue; and the text of the main statements for the translation back |
 | `tools/progress.py` | Writes the progress page from what the gate finds |
-| `tools/Facts.lean`, `tools/Replay.lean` | What the gate asks Lean: the fingerprints and what each proof rests on, and the kernel re-check of every compiled file |
-| `tools/test_check.py` | Tests of the gate: over 250 small projects that it must reject or accept |
+| `tools/Facts.lean`, `tools/Replay.lean`, `tools/Text.lean` | What the gate asks Lean: the fingerprints and what each proof rests on, the kernel re-check of every compiled file, and the main statements written out as Lean holds them |
+| `tools/test_check.py` | Tests of the gate: over 300 small projects that it must reject or accept |
 
 ## Licence
 

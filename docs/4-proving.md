@@ -164,7 +164,9 @@ Two rules. A computation is evidence, never a proof: nothing counts until it is 
 so a number found by a script must be verified inside Lean (by `decide`, `norm_num`, or an explicit argument),
 not by `native_decide`. And say so when a claim rests only on numerics: "no counterexample found up to size 6"
 is a note, not a result. Keep scripts in `scratch/`, run them locally, and keep their resource use modest.
-`python3` is already required; installing a standard package such as `numpy` is fine.
+`python3` is already required. If a script needs a package such as `numpy`, install it inside the project
+folder and nowhere else: `python3 -m venv scratch/.venv`, then `scratch/.venv/bin/pip install numpy`, and run
+the script with `scratch/.venv/bin/python`. Never install into the system's or the user's Python.
 
 ## Tactics worth trying first
 

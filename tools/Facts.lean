@@ -71,7 +71,9 @@ constant, the place in the source where Lean recorded that it was declared.
 
    An inductive type, the types defined together with it and their constructors mention one another. Each
    constant is reported with the name of its block (the first of those types; otherwise the constant itself),
-   and `tools/check.py` hashes a block as one thing.
+   and `tools/check.py` hashes a block as one thing. Their recursors mention one another too, in their
+   computation rules; a recursor is reported as depending on the types and constructors only, since Lean
+   makes it from those and nothing else (its own text, rules included, is hashed like any other).
 
 3. WHAT THE KERNEL DOES NOT STAND BEHIND. For every constant of this project:
      - `FLAG name module what [line column endLine endColumn]`, if it is `unsafe`; if it is `partial` (Lean
@@ -453,8 +455,12 @@ def main (args : List String) : IO UInt32 := do
     seen := seen.insert n
     let some ci := env.find? n | throw <| IO.userError s!"{n} is mentioned but not declared"
     let mut deps : Array Name := #[]
+    -- (The recursors of types that are defined together, or through one another as in `List Tree`, mention
+    -- each other in their computation rules, in a circle. Lean makes each of them from the types alone, so a
+    -- recursor is followed to those types and not to the other recursors.)
+    let isRec (d : Name) : Bool := (env.find? d).any (· matches .recInfo _)
     for d in mentions env ci (proofs := false) do
-      if d != n && isOurs d && !deps.contains d then deps := deps.push d
+      if d != n && isOurs d && !deps.contains d && !(ci matches .recInfo _ && isRec d) then deps := deps.push d
     let aux := (ci matches .thmInfo _ | .defnInfo _) && (privateToUserName n).isInternalDetail
     match declText env ci with
     | .ok text =>

@@ -6,19 +6,23 @@ pieces until nothing is left, building whatever background theory is missing alo
 
 ## Nobody is waiting, and nobody will answer
 
-Once their copy is set up, the mathematician is asked nothing and needs to look at nothing until the paper is
-done (`AGENTS.md`); then one page is theirs to read (`docs/9-finishing.md`). If they do look in, they look at one
-place:
+Once their copy is set up, the mathematician is asked nothing, and the work never waits for them. One page is
+theirs to read, `MAIN-STATEMENTS.md`: it is first written as soon as the statements are frozen (Stage 3), when
+they are told once that it is there, and written again for the final statements (`docs/9-finishing.md`). If
+they look in at any other time, they look at one place:
 
 ```bash
 python3 tools/progress.py      # rewrites PROGRESS.md and progress.html
 ```
 
-Run it after every closed item, so the page is always current. It builds the project, so run it in the main
+Run it at the start of every session and after every closed item, so the page is always current. The page
+carries the time it was written: opened two hours later with no newer run, it tells the reader that the
+session has stopped and that "continue" resumes it. It builds the project, so run it in the main
 checkout when no other build is going there (sub-agents work in their own worktrees, `docs/4-proving.md`). It
 shows, per paper, how many rows of the results table are proved, how many have their statements reviewed and
 frozen, how many are written in Lean, how much of the foundations is proved, and what is still left before the
-paper is done. What is proved,
+paper is done; and, from the handoff and its own record, the pace, the forecast, any stopping time, and the
+hours at work each day with the results proved in them (`docs/6-pacing.md`). What is proved,
 from which axioms, and whether a frozen statement or a definition under it has changed are computed by the gate
 from what Lean reports. The list of the paper's results and the reviews are files you write, so the page is
 only as complete as they are.
@@ -40,8 +44,12 @@ Read these at the start of every session. Keep them current; a later session kno
 | `sources/<id>/BLUEPRINT.md` | The layers of background theory the paper stands on, each item marked as in Mathlib, in an outside library, built here, or missing |
 | `sources/<id>/claims.txt` | The Lean names of the paper's results (what the gate checks) |
 | `sources/<id>/claims.lock.json` | Fingerprints of frozen statements and of the definitions under them (written only by the gate when it freezes) |
-| `sources/<id>/NOTES.md` | Reading decisions, corrections to the paper, and a "Handoff" section: the pace, what you were doing, what is stuck and why |
+| `sources/<id>/NOTES.md` | Reading decisions, corrections to the paper (under a heading "Corrections", one sub-heading each), and a "Handoff" section that begins with the lines `Pace:`, `Forecast:` and, if asked for, `Stop at:` (`docs/6-pacing.md`), then what you were doing, what is stuck and why |
 | `sources/<id>/REVIEW.md`, `FINAL-REVIEW*.md` | The independent reviews of each statement against the paper; the gate freezes a statement only if `REVIEW.md` has its row |
+| `sources/<id>/reviews/` | Each reviewer's answer as it came, with its brief (`docs/3-statements.md`) |
+| `sources/<id>/main.txt` | The Lean names of the main statements, the ones translated back for the mathematician (`docs/9-finishing.md`) |
+| `sources/<id>/back-translation/` | `TEXT.md`, `LEAN.md`, `NAMES.md` (written only by `tools/check.py <id> --translate`, never edited) and `OUTPUT.md`, the translator's answer as it came |
+| `sources/<id>/SCOPE.md` | Only if the mathematician asked for a part of the paper: their words, with the date (`docs/6-pacing.md`) |
 | `sources/<id>/second-opinion/` | The skeptical referees' reports, unedited (`docs/9-finishing.md`) |
 | `sources/<id>/REFERENCES.md` | Which other papers and libraries were fetched and why |
 | `issues/open/`, `issues/closed/` | Problems agents have reported, and how each was resolved (`docs/7-issues.md`) |
@@ -62,6 +70,11 @@ python3 tools/check.py --status  # the final check: what is still missing before
 `--status` takes nothing on trust from earlier runs (it replays every file and follows every proof again), so
 it is slower; use it when you believe a paper is done, not after every item. The progress page lists the same
 missing things as far as the everyday checks can tell.
+
+The first two print a line for every claim and every open declaration, which on a large paper is hundreds of
+lines. After each item, when you only need to know what changed, add `--brief`: claims that are proved are
+counted and not listed, every problem and every claim that is not proved is still shown, and the queue shows
+its first 30 READY items with the counts. Everything you read is paid for (`docs/6-pacing.md`).
 
 A claim that is a definition and not a theorem reads `DEFINED` where a theorem reads `PROVED`: the gate shows
 that the reviewed, frozen definition compiles without `sorry`. Wherever these documents say every claim is
@@ -114,6 +127,13 @@ first row that names a claim is the result. A later row naming the same claim co
 begins with `same as` followed by the first row's label or Lean name (`same as Theorem 2.4`); otherwise the
 gate asks for a claim of its own. The row that comes first in the file carries the claim, whichever of the two
 the paper prints first, and one row cannot be `same as` two different results.
+
+A third marker, `out of scope:`, exists for one case only: the mathematician has said that part of the paper
+need not be proved (`docs/6-pacing.md`, "Limits the mathematician can set"). Then each result left out keeps
+its row, with Notes beginning `out of scope:` and their reason, and `sources/<id>/SCOPE.md` records their words
+and the date; the gate refuses the marker without that file. Such a paper is never reported as plainly
+finished: the gate, the progress page and the pages you write all say PARTIAL SCOPE and list what was left
+out. You never use this marker on your own judgement, and a result that an in-scope result needs is in scope.
 
 Keep the file to these tables, headings and plain sentences, and write every table in exactly this form: a
 header line, a line of dashes under it, then its rows; each of these lines starts at the very beginning of its
@@ -196,14 +216,26 @@ definitions:
 python3 tools/check.py <id> --freeze-all
 ```
 
+**Then, before the proving starts, the mathematician's first look.** Everything after this point is spent on
+proving these statements, so this is when a wrong one is cheapest to find. Follow "The main statements,
+translated back" in `docs/9-finishing.md` now: name the main statements in `sources/<id>/main.txt`, run
+`python3 tools/check.py <id> --translate`, give the text it writes to a fresh translator, and write the first
+`MAIN-STATEMENTS.md` from the answer. Tell the mathematician once that it is there and that reading it against
+the paper is the one check that is theirs; then go on to Stage 4 without waiting. If they asked to stop when
+the statements are frozen (`Stop at:` in the handoff), stop here. From now on the progress page says so
+whenever a main statement or a definition under it has changed since that page was written, and the work is
+not finished until the page is about the final statements.
+
 ## Stage 4. Prove: work the queue
 
 Read `docs/4-proving.md`. Repeat until the queue is empty:
 
-1. `python3 tools/check.py --todo`. Take a READY item: prefer the lowest layer, and items that unblock the most.
+1. `python3 tools/check.py --todo --brief`. Take a READY item: prefer the lowest layer, and items that unblock
+   the most.
 2. Prove it. If it resists for about ten minutes, split it into two to six smaller stubs and take those, or take
    another READY item. Never weaken it.
-3. `lake build`, then `python3 tools/check.py <id>`. Update `RESULTS.md` when a paper result turns `PROVED`.
+3. `lake build`, then `python3 tools/check.py <id> --brief`. Update `RESULTS.md` when a paper result turns
+   `PROVED`.
    (`UNFROZEN` means the proof is complete but the statement was never reviewed and frozen: it does not count
    until it is. `UNREVIEWED` means it was frozen but its latest review row is no longer a "Faithful" verdict
    for it. `UNCHECKED` means a compiled file failed the kernel replay: see `docs/7-issues.md`.) The gate builds
@@ -221,14 +253,16 @@ there. Never copy a helper into a second file.
 
 ## Starting a session
 
-1. Read `docs/LESSONS.md`, `NOTES.md` (the Handoff section first, with the pace on its first line:
-   `docs/6-pacing.md`), `RESULTS.md` and `BLUEPRINT.md`. Read and deal with everything in `issues/open/`
-   (`docs/7-issues.md`).
+1. Read `docs/LESSONS.md`, `NOTES.md` (the Handoff section first, with the pace on its first line and any
+   `Stop at:` under it: `docs/6-pacing.md`), `RESULTS.md`, `BLUEPRINT.md` and, if there is one, `SCOPE.md`.
+   Read and deal with everything in `issues/open/` (`docs/7-issues.md`). If the mathematician's message sets a
+   limit ("for two hours", "only Section 3"), record it before anything else.
 2. `git status` and `git worktree list`. If the last session was cut off, it may have left edits that were
    never committed, or worktrees of sub-agents that no longer exist. Build; commit what builds and belongs,
    return anything half-done to a `sorry` with a comment, and remove the stale worktrees. Work that a cut-off
    sub-agent never handed back is simply still in the queue.
-3. `lake build`, `python3 tools/check.py <id>`, `python3 tools/check.py --todo`.
+3. `lake build`, `python3 tools/check.py <id>`, `python3 tools/check.py --todo`, then
+   `python3 tools/progress.py`, so that the page shows a session is at work.
 4. Write the first lines of this session's handoff now (what you intend to do), and update it after every wave
    of work: a session can be cut off without warning.
 5. Continue from the handoff, or take READY items. Read `issues/open/` again after every wave of work, not only
@@ -237,8 +271,10 @@ there. Never copy a helper into a second file.
 ## Keeping a session going, and ending it
 
 Nobody is there to start the next session, so do not end this one while there is work you can do. Stop when the
-paper is done, or when the mathematician says stop; not when a result is hard, and not because a batch of
-sub-agents has just come back. After each wave, take the next READY items and go on.
+paper is done, when the mathematician says stop, or when a stopping time or point they set is reached
+(`docs/6-pacing.md`); not when a result is hard, and not because a batch of sub-agents has just come back.
+After each wave, look at the clock if a `Stop at:` time is set, rewrite the `Forecast:` line, take the next
+READY items and go on.
 
 Do not end your turn to wait for something that is still running (a build, the set-up, a sub-agent):
 in some tools that ends the session and stops it. Wait for it, or do other work and come back to it.
@@ -271,9 +307,10 @@ Every few sessions, and before calling a paper done:
 
 When the gate shows every claim `PROVED`, the paper is not yet done, and what remains is a real phase of the
 work: in the first full run of this method the number of claims grew about five-fold between "all proved" and
-"done". Read `docs/9-finishing.md` and follow it: review rounds until one finds nothing, a coverage pass over
-every sentence of the paper, skeptical referees, every finding adjudicated, second proofs along the paper's
-lines, the headline theorem as one statement, the main statements translated back for the mathematician, and the pages they read.
+"done". Read `docs/9-finishing.md` and follow it: review rounds until one finds nothing (three at most, unless
+the mathematician says otherwise), a coverage pass over every sentence of the paper, skeptical referees, every
+finding adjudicated, second proofs along the paper's lines, the headline theorem as one statement, the main
+statements translated back again as they finally stand, and the pages the mathematician reads.
 
 A paper is done when the list under "Done" in `docs/9-finishing.md` holds. `python3 tools/check.py --status`
 checks the parts of it that a program can check and lists which are still missing. Keep working until it reports

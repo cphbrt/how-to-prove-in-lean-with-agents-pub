@@ -37,7 +37,13 @@ minutes; ten Fable sub-agents cost about 5% in 20 minutes.
 
 Sub-agents multiply the rate of spending. They shorten the calendar time, not the total cost. Sub-agents on the
 strongest model are by far the largest cost: prefer one strong lead with cheaper sub-agents, and use the cheaper
-model for routine leaves (one-step lemmas, ports of vendored files).
+model for routine leaves (one-step lemmas, ports of vendored files). Where your tool offers a cheaper tier of
+the same family and lets you choose a sub-agent's model, use it for those leaves on any provider; statement
+reviews, referees and the translation back always get the strongest.
+
+What you read costs too, and you read the gate's output after every item. Use the short forms for that:
+`python3 tools/check.py <id> --brief` and `python3 tools/check.py --todo --brief` (`docs/2-workflow.md`). Run
+the full forms at the start of a session and when something is wrong.
 
 ## The pace is the mathematician's to set
 
@@ -53,7 +59,40 @@ words.
   avoid long explorations. Statement reviews still go to a fresh reviewer.
 
 Write the pace they asked for as the first line of the Handoff section of `sources/<id>/NOTES.md` (`Pace: …`),
-so that later sessions keep to it. It holds until they change it. Never ask them for usage figures.
+so that later sessions keep to it. It holds until they change it. Never ask them for usage figures. The pace
+governs every phase: under "go slower" the reviewers, referees and translators of `docs/9-finishing.md` run one
+at a time as well.
+
+## Limits the mathematician can set
+
+"Go slower" changes the rate; these change the total. Each is said in plain words, at the start or at any time,
+and each is recorded where a later session will find it. Offer none of them unasked beyond the one sentence in
+`docs/0-start.md`; follow all of them exactly.
+
+- **A stopping time.** "Work for three hours", "stop at six", "one session tonight and no more". Work out the
+  absolute local date and time now (`date`) and write it under the pace line: `Stop at: 2026-12-05 18:00`.
+  Look at the clock before each wave of work and before any item you expect to take long, and start nothing
+  that would run past it. When it is reached, stop as for "stop" (`docs/0-start.md`, B) and say what was done.
+  A later session that finds a `Stop at` time already past removes the line and carries on: the limit was for
+  that sitting.
+- **A stopping point.** "Stop when the statements are frozen", "stop when everything is proved", "stop before
+  the review rounds". Write `Stop at: statements frozen` (or the point named). At that point stop, with the
+  progress page current, and say what the next phase would be and, from the rate so far, roughly how long it
+  takes. The first of these is the cheapest way to see whether the formalization is right before paying for
+  the proofs: it ends with the first `MAIN-STATEMENTS.md` (`docs/9-finishing.md`).
+- **A part of the paper.** "Only Sections 1 to 3", "only Theorem 1.2 and what it needs". This narrows what
+  "finished" means, so it is recorded twice: the mathematician's words, with the date, in
+  `sources/<id>/SCOPE.md`; and each result left out as a row of `RESULTS.md` whose Notes begin `out of scope:`
+  (`docs/2-workflow.md`, Stage 1). Inventory the whole paper all the same: the rows left out are listed, not
+  forgotten. Whatever an in-scope result needs is in scope, whether or not it was named. Everything that
+  reports on the paper then says PARTIAL SCOPE and names what was left out. This marker is the mathematician's
+  alone: never use it for a result that turned out to be hard, and never propose narrowing the paper to get
+  finished.
+- **Fewer or more review rounds.** `docs/9-finishing.md` stops the finishing loop after three rounds unless
+  they say otherwise. Record what they said under the pace line (`Review rounds: 1`).
+
+You still cannot see their allowance. What you can give them is on the progress page: the hours this project
+has been at work each day and the results proved in them, which they can set beside their plan's usage page.
 
 ## Never lose work to a limit
 
@@ -65,5 +104,20 @@ costs little.
 ## Where the estimate goes
 
 The mathematician may not be there when a session ends. Put the forecast where they will look when they look:
-under the pace line in the handoff, one current line saying how many more sessions the remaining queue needs at
-the rate so far.
+under the pace line in the handoff, one current line beginning `Forecast:`, which the progress page prints at
+its top. Rewrite it after every wave once a few results are proved. Make it from the page's own figures, not
+from a feeling: results still unproved, results proved per hour at work so far, hence roughly how many more
+hours at this pace; and say what the figure leaves out (the foundations still to be built, and the finishing
+phase, which in the first run took about as long again as the proving). Before anything is proved, say that
+there is no rate yet. An honest "between ten and thirty more hours at work, then the reviews" is worth more
+than a number.
+
+## Memory
+
+Each Lean process that imports Mathlib maps several gigabytes of Mathlib's compiled files, which the operating
+system shares between processes and can drop at will, and needs memory of its own on top: about half a
+gigabyte to compile a small file, more for a long proof, and about 2 GB for `--translate`. A computer with
+16 GB runs the default pace comfortably. With 8 GB, run one compilation at a time: no sub-agents compiling in
+parallel, whatever the pace. If builds are killed, or the gate reports that the kernel replay "did not
+finish: the system stopped it", memory ran out: close other programs, work one item at a time, and run the
+command again (`docs/7-issues.md`). It says nothing about the proofs.

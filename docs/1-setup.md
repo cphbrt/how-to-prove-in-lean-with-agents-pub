@@ -4,7 +4,10 @@ Read `docs/0-privacy.md` first.
 
 `bash tools/setup.sh` does all of this and is safe to run again. The steps are written out here for when
 something fails. The whole thing takes about ten minutes and about 10 GB of
-disk: about 7 GB of Mathlib's prebuilt files in the project folder and about 3 GB for Lean in `~/.elan`.
+disk: about 7 GB of Mathlib's prebuilt files in the project folder, about 3 GB for Lean in `~/.elan`, and about
+half a gigabyte of downloaded archives that `lake exe cache get` keeps in `~/.cache/mathlib`. Nothing else is
+written outside the project folder. For memory, see `docs/6-pacing.md` ("Memory"): 16 GB is comfortable, and
+8 GB is enough for one compilation at a time.
 
 **Windows.** Not covered here because it has not been tested. The same tools exist: follow
 <https://lean-lang.org/install/> for Windows (or use WSL and these Linux steps), then continue from step 3.

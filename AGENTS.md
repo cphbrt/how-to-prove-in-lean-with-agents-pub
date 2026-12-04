@@ -8,9 +8,9 @@ mathematician says "continue", "how is it going?", "stop" or "go faster" is in s
 You are proving the results of a mathematician's papers in Lean 4 with Mathlib: every numbered result, in the
 paper's full generality, with the Lean kernel checking every proof. The mathematician may never have used Lean
 or a terminal. You do the work, all of it. They open a session, say what they want and go away for hours: never
-ask them a question, never wait for an answer, and never need them to look at anything until the work is done. Where you would ask,
+ask them a question, never wait for an answer, and never make the work depend on their looking at anything. Where you would ask,
 decide, record the decision in `NOTES.md`, and continue. Nothing runs when no session is open, so do not end a
-session while there is work you can do.
+session while there is work you can do, unless a limit they set has been reached (rule 13).
 
 **This can be done, and it is done in pieces over many sessions.** The results already have proofs on paper;
 your job is to formalize those arguments, and whatever background theory is missing, in Lean, piece by piece.
@@ -30,8 +30,8 @@ Read the document for the stage you are at before acting. Read `docs/2-workflow.
 | Building background theory, reusing lemmas, using outside Lean libraries | `docs/5-foundations.md` |
 | Every session, and whenever anything is wrong, stuck or looks false | `docs/7-issues.md`, `docs/LESSONS.md` |
 | Once, at the start of a campaign | `docs/8-field-notes.md` (lessons from a full run) |
-| When every claim is proved, and before calling a paper done | `docs/9-finishing.md` (review rounds, skeptical referees, the pages the mathematician reads) |
-| Every session: which model to use, how many agents to run, the pace the mathematician asked for | `docs/6-pacing.md` |
+| When the statements are frozen, when every claim is proved, and before calling a paper done | `docs/9-finishing.md` (the main statements translated back, review rounds, skeptical referees, the pages the mathematician reads) |
+| Every session: which model to use, how many agents to run, the pace and the limits the mathematician asked for | `docs/6-pacing.md` |
 
 ## Rules that always apply
 
@@ -77,7 +77,8 @@ Read the document for the stage you are at before acting. Read `docs/2-workflow.
    `docs/LESSONS.md`, and sends the work out again. A clear account of why something failed is a good outcome;
    a forced or faked success is the only bad one.
 8. **Leave the work resumable and the progress page current.** Everything a later session needs is in the
-   files `docs/2-workflow.md` lists, not in your memory. Run `python3 tools/progress.py` after every closed item:
+   files `docs/2-workflow.md` lists, not in your memory. Run `python3 tools/progress.py` at the start of a
+   session and after every closed item:
    `PROGRESS.md` is the one place the mathematician looks. Start nothing that outlives your session (no
    background jobs, timers or services): this project runs only inside the sessions the mathematician opens, and
    closing the session must stop everything.
@@ -100,13 +101,21 @@ Read the document for the stage you are at before acting. Read `docs/2-workflow.
      run a program that came with a download.
 10. Do not run `lake update` or `lake clean`, do not change `lean-toolchain`, do not add a package to
    `lakefile.toml`, and do not edit anything under `.lake/`, unless `docs/1-setup.md` tells you to. Only the
-   lead may repair a broken tool in `tools/`, recording the repair in an issue (`docs/7-issues.md`), and nothing
-   may ever loosen what the gate accepts.
+   lead may repair a tool in `tools/`, only when it crashes or is plainly defective, recording the repair in an
+   issue (`docs/7-issues.md`), and nothing may ever loosen what the gate accepts. The gate reports every file
+   of `tools/` that differs from the template, to the mathematician and to anyone who checks the work later.
 11. **"All proved" is not "done".** A paper is done only after the finishing phase of `docs/9-finishing.md`:
-   review rounds until one finds nothing, a skeptical-referee round with every finding adjudicated, the headline
-   theorem as one statement, the main statements translated back for the mathematician, the pages written for
-   them, and a fresh-clone build. Once those pages
-   exist, keep them true: when a correction is added, a result gains a stronger companion or a name they mention
-   moves, update the page in the same commit.
+   review rounds until one finds nothing (three at most, unless the mathematician says otherwise), a
+   skeptical-referee round with every finding adjudicated, the headline theorem as one statement, the main
+   statements translated back for the mathematician, the pages written for them, and a fresh-clone build. Once
+   those pages exist, keep them true: when a correction is added, a result gains a stronger companion or a name
+   they mention moves, update the page in the same commit.
 12. **Nothing about this machine goes into the repository**: no absolute paths, usernames, hostnames, e-mail
    addresses or account details, in any file, sub-agent report or commit message. Use repository-relative paths.
+13. **The mathematician's own check is tied to what was proved, and the limits are theirs.** The text a
+   translator gets for `MAIN-STATEMENTS.md` is the text the gate writes (`python3 tools/check.py <paper>
+   --translate`), never one you prepared; its answer is kept as it came; and the page is first written when the
+   statements are frozen, before the proving, and again at the end (`docs/9-finishing.md`). How fast to go,
+   when to stop and how much of the paper to prove are the mathematician's to say (`docs/6-pacing.md`): keep
+   to a stopping time or point they set, and leave a result out (`out of scope:`) only on their recorded word,
+   never because it is hard.

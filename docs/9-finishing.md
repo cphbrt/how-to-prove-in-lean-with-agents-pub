@@ -26,12 +26,22 @@ Repeat until a round finds nothing:
    changed statement before freezing it.
 5. **Second proofs along the paper's lines** for results proved by another route (`docs/4-proving.md`): write
    the ones whose ingredients now exist, and list the rest in `DIFFERENT-PROOFS.md`.
-6. **The main statements, translated back** (below), once the headline theorem exists as one statement.
+6. **The main statements, translated back** (below): again, for the statements as they now stand, with the
+   headline theorem as one statement among them.
 7. **Confirmation round.** A fresh reviewer re-checks the previous findings and how each was decided, findings
    judged wrong included, and re-reads the headline statements and the corrections page. If it lists anything,
    go round again.
 
-Budget two or three rounds. Each round in the first run was answered within the hour.
+**Three rounds at most, unless the mathematician says otherwise.** Each round in the first run was answered
+within the hour, and each costs about as much as a wave of proving. If the third round still lists something,
+act on it, then stop the loop and say so plainly on the cover page and in the handoff: what the last round
+found, what was done about it, and that no round has yet come back empty. `--status` does not count rounds;
+keeping to this is yours. The mathematician can ask for more ("another review round") or for fewer ("one review
+round is enough"); write what they said under the pace line (`docs/6-pacing.md`).
+
+**The pace governs this phase too.** Under "go slower", run the referees and reviewers one after another, and
+use four referee slices (the foundational definitions, the headline theorem, the corrections, coverage) in
+place of one per section. Under the default pace, two or three at a time.
 
 A round that finds nothing is where the loop stops. It is not a proof that nothing is left: in the first run,
 after four rounds of final review, the skeptical referees still found more. Reviewers of one model family share
@@ -104,34 +114,83 @@ when in doubt, prove it.
 
 ## The main statements, translated back
 
-The mathematician does not read Lean, and every reviewer so far has read the Lean beside the paper. So, once
-the headline theorem exists as one statement and the reviews have been acted on, produce the one page that lets
-the author check the statements personally:
+The mathematician does not read Lean, and every reviewer so far has read the Lean beside the paper. So the
+author gets one page that lets them check the statements personally: the main statements, translated from Lean
+back into plain mathematics by an agent that has not seen the paper, beside the paper's own sentences. Their
+whole judgement of the work rests on that page, so the gate ties it to what was actually proved
+(`tools/check.py`, "THE MAIN STATEMENTS"), and you do not prepare the text for the translator by hand.
 
-- Prepare one self-contained piece of Lean text: the headline theorem, each main result, and every definition
-  of this project they mention, down to Mathlib's notions, together with the `variable`, `open` and instance
-  declarations in force where each is stated. Remove every docstring and comment. Replace each name this
-  project chose (definitions, structures, fields, theorems) by a neutral one (`Def1`, `Structure2`, `field3`,
-  `Thm4`), consistently, and keep the table of replacements to yourself: a name like `IsComplete` tells the
-  translator what to expect.
-- Give that text, pasted into the brief, to a fresh-context agent on the strongest model. It gets nothing else
-  and is told to open nothing: not the repository, not the paper, not `NOTES.md`, the reviews or the results
-  pages, not the git history. If your tool can start an agent without file access, do that.
-- Its brief:
+**When.** Twice. First as soon as the paper's statements are frozen, before the long proving phase
+(`docs/2-workflow.md`, Stage 3): a wrong main definition found then costs an hour, found at the end it costs
+the whole run. Then again at the end, for the statements as they finally stand. Any change to a main statement
+or to a definition under it in between makes the gate ask for it again.
 
-> Translate each of these Lean definitions and statements into plain mathematics, as a careful textbook would
-> state it. You have not seen the paper they formalize and must not guess what was intended: say what is
-> written. State exactly what is assumed and what is concluded, including every hypothesis carried by a
-> structure or a typeclass, every quantifier in its order, and every convention that changes the meaning (values
-> given to undefined expressions, almost-everywhere versus everywhere, infinite values). Where a definition is
-> unusual, or a hypothesis looks stronger or weaker than one would expect, say so. The names are placeholders:
-> take nothing from them. Work only from the text below; do not open any file.
+1. **Name the main statements** in `sources/<id>/main.txt`, one Lean name per line as in `claims.txt`: the
+   headline theorem (as one statement, once it exists), each main result, and each main definition that is a
+   claim. These are the ones the author will compare with the paper: choose what the abstract and the
+   introduction announce, not the easy ones. A paper with five numbered results lists them all. `--status`
+   prints how many statements of how many were translated back, so a thin list is seen.
+2. **Have the gate write the text**: `python3 tools/check.py <id> --translate`. It writes three files into
+   `sources/<id>/back-translation/`, each headed by the same `Text version`:
+   - `TEXT.md`, for the translator: the main statements and every definition of this project under them, down
+     to Mathlib, printed by Lean from the compiled project. Nothing depends on the source file's `variable`
+     and `open` lines or on this project's notation; implicit arguments and coercions are written out; every
+     name this project chose is replaced by a placeholder (`Def3`, `Structure5.field2`, `Thm9`), and docstrings
+     and comments are absent. A name like `IsComplete` tells a translator what to expect, and what it expects
+     is what it will find.
+   - `LEAN.md`, the same text under the real names, and `NAMES.md`, the table of placeholders. These are for
+     you and for the page, never for the translator.
 
-- Put its output in `MAIN-STATEMENTS.md`, unedited apart from formatting and from putting the real names back,
-  each item followed by the paper's own sentence, quoted with its TeX line. Do not reconcile the two. Where they differ, that is a finding: adjudicate
-  it like any other, and let the page show both until it is settled.
-- If a definition or a headline statement changes afterwards, the translation of it is made again, by an agent
-  that has not seen the previous one.
+   Never edit these files; `--status` writes them again and compares. If the command is refused, it says which
+   statement is not yet reviewed and frozen.
+3. **Give `TEXT.md` to a fresh-context translator** on the strongest model, pasted into its brief whole, legend
+   included. It gets nothing else of this project and is told to open nothing of it: not the repository's own
+   files, not the paper, not `NOTES.md`, the reviews, the results pages or the git history. It may read
+   Mathlib's source under `.lake/packages/mathlib/` to look up what a Mathlib name means exactly, and nothing
+   else: guessing at a Mathlib definition (which smoothness class `ContDiff ℝ ⊤` is, what a junk value is) is
+   the mistake this allows it to avoid. If your tool can start an agent whose file access is limited to that
+   folder, do that. Its brief:
+
+> Translate each of these Lean declarations into plain mathematics, as a careful textbook would state it. You
+> have not seen the paper they formalize and must not guess what was intended: say what is written. State
+> exactly what is assumed and what is concluded, including every hypothesis carried by a structure or a
+> typeclass, every quantifier in its order, and every convention that changes the meaning (values given to
+> undefined expressions, almost-everywhere versus everywhere, infinite values, natural-number subtraction and
+> division). Where a definition is unusual, where a hypothesis looks stronger or weaker than one would expect,
+> or where a statement looks trivially true or empty, say so. The names `Def1`, `Thm2`, `a1` and the like are
+> placeholders: take nothing from them. A line beginning `--` under a declaration is a note from the program
+> that printed it. For the exact meaning of a Mathlib name you may read Mathlib's source under
+> `.lake/packages/mathlib/`; open no other file. Answer with one section per declaration, headed by its
+> placeholder, in the order given.
+
+4. **Save the answer as it came** in `sources/<id>/back-translation/OUTPUT.md`, under a first line
+   `Text version: <the number --translate printed>`. Do not correct it, shorten it or put names back in it. If
+   the translator misread something, that is a finding about how readable the statement is: say so on the
+   page, beside the translation, and have a second fresh translator do that item if it matters.
+5. **Write `MAIN-STATEMENTS.md`** from it. The page opens by telling the author that comparing the two columns
+   is the one check that is theirs to make, and carries the line `Text version: <number>` and the paper's
+   identifier. Then, for each main statement, in the paper's order:
+   - its Lean name and where the paper states it;
+   - the translation from `OUTPUT.md`, unedited apart from formatting and from putting the real names back
+     (use `NAMES.md`), with the definitions it rests on translated the same way, lowest first;
+   - the paper's own sentence, quoted with its TeX line;
+   - the Lean itself, from `LEAN.md`, folded away so that it does not interrupt the reading
+     (`<details><summary>The Lean statement</summary>` … `</details>`, the code in a fenced block).
+
+   Do not reconcile the two. Where they differ, that is a finding: adjudicate it like any other, and let the
+   page show both until it is settled. If the paper was narrowed (`out of scope:`), the page says near the top
+   which results were left out.
+6. **The first time, tell the mathematician once**, in two sentences: that `MAIN-STATEMENTS.md` now holds
+   their main statements as the Lean has them, that reading it against the paper now is the cheapest moment to
+   catch a wrong statement, and that the work goes on meanwhile. Do not wait for an answer. If they report a
+   difference, it is a statement-review finding of the highest priority.
+
+When a main statement or a definition under it changes, the text version changes with it, and the progress page
+and `--status` say that the translation is no longer about the present statements. Run `--translate` again, give
+the new `TEXT.md` to a translator that has not seen the previous answer, replace `OUTPUT.md`, and write the page
+again. Do this soon after a main statement was corrected, because the mathematician may be reading the old
+page; several changes made together share one new translation, and a translation costs one short agent run. What the gate checks is the chain of version numbers and the names; that the translator saw only
+`TEXT.md` and that the page says what `OUTPUT.md` says rest on you.
 
 ## The pages the mathematician reads
 
@@ -142,11 +201,11 @@ from then on keep them true in the same commit as any change they describe:
 | Page | Content |
 |---|---|
 | `README.md` | A cover page for this paper (move the template's README to `docs/TEMPLATE-README.md`): what was proved; what "proved" means here and what it does not mean (Lean's kernel checked every proof; that the Lean statements say what the paper says was judged by reviewing agents, not by Lean and not by a person); that agents wrote the formalization, and which models; a "start here" table pointing at the pages below, `MAIN-STATEMENTS.md` first; the layout |
-| `MAIN-STATEMENTS.md` | The main definitions and theorems as the Lean states them, translated back into plain mathematics by an agent that had not seen the paper, each beside the paper's own sentence (above). It opens by telling the author that comparing the two is the one check that is theirs to make |
+| `MAIN-STATEMENTS.md` | The main definitions and theorems as the Lean states them, translated back into plain mathematics by an agent that had not seen the paper, each beside the paper's own sentence and with the Lean folded under it (above). It opens by telling the author that comparing the two is the one check that is theirs to make, and carries the text version the gate checks |
 | `CORRECTIONS.md` | Everything found in the paper, most important first: the printed sentence quoted with TeX line, what is wrong, the counterexample, how it should read, the Lean names of both versions. Say exactly which reading is refuted. Then misprints and small points. It opens by saying that these are findings by agents for the author to check, not verdicts |
 | `DIFFERENT-PROOFS.md` | A table: each result proved by a different route from the paper's, what the paper does, what was done instead, and whether a second proof along the paper's lines exists |
 | `HOW-TO-READ.md` | How to read the definitions and the headline theorem without knowing Lean: a table from the paper's notation to the Lean names and files; the headline theorem as ONE Lean statement, explained clause by clause; the reading decisions that matter |
-| `HOW-TO-VERIFY.md` | The exact commands to check everything on their own computer, tested from a fresh clone, with the timings you measured; how to see the axioms a theorem depends on; how to replay the compiled files through Lean's kernel (the gate does this, file by file, with `tools/Replay.lean`) |
+| `HOW-TO-VERIFY.md` | The exact commands to check everything on their own computer, tested from a fresh clone, with the timings you measured; how to see the axioms a theorem depends on; how to replay the compiled files through Lean's kernel (the gate does this, file by file, with `tools/Replay.lean`). And the check for a reader who does not want to trust this folder's own copy of the gate: the public template and the commit this folder was copied from (`--status` prints it), and the commands that put that commit's `tools/` in place of the folder's and run `--status` with them |
 | `RESOURCES.md` | Every paper, library, tool and model the work drew on, with links and licences; which cited results were proved here and from what statement; what was consulted but not used. Say plainly what was NOT used |
 | `HOW-IT-WAS-MADE.md` | The process in a page, where the record is (`git log`, `NOTES.md`, `issues/`, the reviews), and how to continue the work or start another paper |
 
@@ -155,8 +214,15 @@ Rules for these pages:
 - They are checked like everything else. The final confirmation reviewer reads `CORRECTIONS.md` and
   `HOW-TO-READ.md` against the TeX and the Lean.
 - Numbers come from the tools (`tools/progress.py`, a line count, measured timings), not from memory.
-- `HOW-TO-VERIFY.md` is true only if you did it: clone this repository into a new folder (`git clone` of the
-  project folder itself works; no remote is needed), fetch the Mathlib cache, `lake build`, run the gate there.
+- `HOW-TO-VERIFY.md` is true only if you did it: clone this repository into a new folder under `scratch/`
+  (`git clone . scratch/fresh` works; no remote is needed, and `scratch/` is not committed), fetch the Mathlib
+  cache there, `lake build`, run `python3 tools/check.py --status` there. Then delete that folder, and only
+  that folder: it holds another 7 GB of Mathlib.
+- If `--status` prints `NOTE: the gate's own files differ from the template`, the cover page and
+  `HOW-TO-VERIFY.md` say which files were changed and why (`docs/7-issues.md`, "The gate's own files"), and
+  the fresh-clone check is run a second time with the template's own `tools/` and `lean-toolchain` restored
+  from the commit named there (`git checkout <commit> -- tools lean-toolchain` in the fresh clone). If the
+  template's gate does not say finished, the paper is not finished.
 - Cite a correction by its convention-free Lean statement. If "the printed statement is false" is proved through a
   junk value (an integral of a non-integrable function being 0), also prove and cite the form that says the
   quantity is infinite.
@@ -179,9 +245,12 @@ and lists what it still finds missing; the rest are yours to check:
   the results can be satisfied and tests each definition on a standard example and on a near-miss
   (`docs/3-statements.md`);
 - a final review, a coverage pass and a skeptical-referee round have each been run, every finding has a recorded
-  decision, and the last confirmation round found no statement that says less than the paper under its own name;
-- `MAIN-STATEMENTS.md` was written from the Lean alone and every difference from the paper's sentences that it
-  showed has been settled;
+  decision, and the last confirmation round found no statement that says less than the paper under its own name
+  (or the round limit was reached, and the cover page says what the last round found);
+- `MAIN-STATEMENTS.md` was written from the translator's answer to the text the gate wrote, for the statements
+  as they are now, and every difference from the paper's sentences that it showed has been settled;
+- if results were left out at the mathematician's request, `SCOPE.md` holds their words and the cover page and
+  `MAIN-STATEMENTS.md` say what was left out;
 - no issue about a statement, a definition or the paper is open;
 - the pages above exist and are current;
 - a fresh clone builds and passes the gate;
