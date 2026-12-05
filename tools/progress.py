@@ -72,7 +72,13 @@ def passed(stop):
         return None
 
 def noted(text, word):
-    """The line `Pace: …`, `Forecast: …` or `Stop at: …` that the lead keeps at the top of the handoff in NOTES.md."""
+    """The line `Pace: …`, `Now: …`, `Forecast: …` or `Stop at: …` that the lead keeps at the top of the handoff in NOTES.md.
+    It is looked for in the section headed "Handoff", if there is one: the same words further down, in the
+    record of an earlier day, are not the present pace or stopping time."""
+    m = re.search(r"(?mis)^(#+)[ \t]*[^\n]*\bHandoff\b[^\n]*\n(.*?)(?=^#{1,6}[ \t]|\Z)", text)
+    if m:
+        level = len(m.group(1))
+        text = re.search(r"(?mis)^#{%d}[ \t]*[^\n]*\bHandoff\b[^\n]*\n(.*?)(?=^#{1,%d}[ \t]|\Z)" % (level, level), text).group(1)
     m = re.search(r"(?mi)^[ \t>*-]*\**" + word + r"\**[ \t]*:[ \t]*\**[ \t]*(\S.*)$", text)
     return m.group(1).strip() if m else None
 
@@ -170,14 +176,24 @@ def main():
             "under one, has changed since the last one was made, or none has been made yet. The page says so itself; the "
             "agent is to have the statements translated again (see \"What is left\").", "warn")
     notes = {P.id: (P.dir / "NOTES.md").read_text(errors="replace") if (P.dir / "NOTES.md").is_file() else "" for P in papers}
+    limits = ("To change the pace, the scope or how long a session runs, say so to the agent "
+              "(\"go slower\", \"work for three hours\", \"stop when the statements are frozen\").")
+    said = False
     for P in papers:
-        pace, forecast, stop = (noted(notes[P.id], w) for w in ("Pace", "Forecast", "Stop at"))
-        if pace or forecast or stop:
-            say(f"Paper {P.id}. " + (f"Pace: {pace.rstrip(chr(46))}. " if pace else "") + (f"Forecast: {forecast.rstrip(chr(46))}. " if forecast else "")
+        doing, pace, forecast, stop = (noted(notes[P.id], w) for w in ("Now", "Pace", "Forecast", "Stop at"))
+        if doing or pace or forecast or stop:
+            said = True
+            say(f"Paper {P.id}. " + (f"Now, as the agent last wrote it: {doing.rstrip(chr(46))}. " if doing else "")
+                + (f"Pace: {pace.rstrip(chr(46))}. " if pace else "") + (f"Forecast: {forecast.rstrip(chr(46))}. " if forecast else "")
                 + (f"Asked to stop at: {stop.rstrip(chr(46))}{' (that time has passed)' if passed(stop) else ''}. " if stop else "")
-                + "To change the pace, the scope or how long a session runs, say so to the agent "
-                  "(\"go slower\", \"work for three hours\", \"stop when the statements are frozen\").")
-    worked = activity(sum(P.counts[0] for P in papers), sum(P.total for P in papers))
+                + limits)
+    if not said:
+        say(limits)
+    mine = [P for P in papers if P.id != "example"]
+    if not mine:
+        say("What follows is the template's own example of two lemmas, shown until the results of your paper are "
+            "listed. It is not your paper.")
+    worked = activity(sum(P.counts[0] for P in mine), sum(P.total for P in mine))
     if worked:
         md += ["Working time, from this page's own record (set it beside the usage page of your plan; a stretch of more "
                "than ninety minutes in which no result was finished is not counted, so the true time can be longer):", ""]
@@ -229,7 +245,14 @@ def main():
                          "marked `no claim` or `cited background`) before the work is finished.")
         detail = (f"{words.count('PROVED')} theorem(s) proved, {words.count('DEFINED')} definition(s) in place (a "
                   "definition has nothing to prove: it counts once it is reviewed, frozen and free of `sorry`).")
-        final = ("Final review of the statements: done." if check.written(P.dir / "FINAL-REVIEW.md") else
+        on_file = lambda stem: sum(1 for f in P.dir.glob(stem + "*.md")
+                                   if re.fullmatch(stem + r"(-\d+)?\.md", f.name) and check.written(f))
+        referees = sum(1 for f in (P.dir / "second-opinion").rglob("*") if check.written(f))
+        final = ("Review reports on file since the last result was proved: "
+                 f"final review {on_file('FINAL-REVIEW')}, coverage pass {on_file('COVERAGE')}, skeptical referees {referees}, "
+                 f"confirmation round {on_file('CONFIRMATION')}. A report on file says that a review was made, not that "
+                 "what it found is settled; the reviews are over when a confirmation round is on file and nothing is "
+                 "left below." if check.written(P.dir / "FINAL-REVIEW.md") else
                  "Final review of the statements: not yet done (it happens after every result is proved).")
         md += [f"## Paper {P.id}", "", "```"]
         md += [f"{label:<{max(map(len, LABELS))}}  {bar(k, P.total)}  {k} of {P.total}  ({pct(k, P.total)})"

@@ -3,12 +3,18 @@
 "Every claim `PROVED`" is the middle of the work, not the end. In the first full run of this method the gate
 showed every claim proved well before the end; by the time the paper was done there were about five times as
 many claims. Everything in between came from reviewers finding that a Lean statement said less than the paper's
-sentence, and from stating and proving the difference. Most of those additions took minutes, because the proofs had already built the lemmas they
-needed. Plan for this phase; do not treat it as an afterthought.
+sentence, and from stating and proving the difference. Most of those additions took minutes, because the
+proofs had already built the lemmas they needed. Plan for this phase; do not treat it as an afterthought.
 
 ## The finishing loop
 
-Repeat until a round finds nothing:
+**Say that it starts.** When the last result is proved, tell the mathematician in three sentences: that every
+result is proved; that the reviews which now begin check whether the Lean statements say what the paper says,
+and that in earlier runs they took as long again as everything before them (on a paper of a few pages, most of
+the total); and that they can shorten them in words ("one review round is enough", "stop before the review
+rounds"). Do not wait for an answer.
+
+One round:
 
 1. **Final review** by a fresh-context reviewer on the strongest model (`docs/3-statements.md`, "Independent
    review"), over the headline theorems and every definition under them, then over everything else. Ask it for
@@ -20,45 +26,76 @@ Repeat until a round finds nothing:
    the last line before the bibliography and lists every assertion the authors make in their own voice: numbered
    results, but also the sentence after a theorem ("this also implies …"), the last line of a lemma ("the
    analogous estimates hold for …"), remarks, examples, claims in the introduction, and "well-defined" asides.
-   Each is matched to a claim, marked `cited background:` (say from where), or reported as missing.
-3. **Skeptical referees** (next section).
+   Each is matched to a claim, marked `cited background:` (say from where), or reported as missing. Its report
+   goes in `sources/<id>/COVERAGE.md` (later rounds: `COVERAGE-2.md`, …).
+3. **Skeptical referees** (next section). In the first round only, unless a main definition has changed since
+   they ran or the mathematician asks for them again.
 4. **Adjudicate every finding** (below), prove what is owed, and have ONE reviewer pass judge every new or
    changed statement before freezing it.
 5. **Second proofs along the paper's lines** for results proved by another route (`docs/4-proving.md`): write
    the ones whose ingredients now exist, and list the rest in `DIFFERENT-PROOFS.md`.
-6. **The main statements, translated back** (below): again, for the statements as they now stand, with the
-   headline theorem as one statement among them.
-7. **Confirmation round.** A fresh reviewer re-checks the previous findings and how each was decided, findings
-   judged wrong included, and re-reads the headline statements and the corrections page. If it lists anything,
-   go round again.
+6. **The main statements, translated back** (below): again, if the gate says the statements have changed, with
+   the headline theorem as one statement among them.
+7. **The pages the mathematician reads** (below): written in the first round, kept true after it.
+8. **Confirmation round.** A fresh reviewer re-checks this round's findings and how each was decided, findings
+   judged wrong included, and re-reads the headline statements. The first time it also reads every page
+   written for the author, each against the TeX, the Lean and the record it reports on; later it reads the
+   pages that have changed since (name them). Ask it for two separate lists. **Statements**: a Lean statement
+   or definition that says less than the paper or something else, an assertion of the paper that no claim
+   states, a correction to the paper that is itself wrong. **Pages**: a slip in a page or a record (a wrong
+   count, name or time, a sentence that says more than was done). Tell it that a matter of taste belongs on
+   neither list. Its report goes in `sources/<id>/CONFIRMATION.md` (later rounds: `CONFIRMATION-2.md`, …); the
+   gate does not report the work as finished without one.
 
-**Three rounds at most, unless the mathematician says otherwise.** Each round in the first run was answered
-within the hour, and each costs about as much as a wave of proving. If the third round still lists something,
-act on it, then stop the loop and say so plainly on the cover page and in the handoff: what the last round
-found, what was done about it, and that no round has yet come back empty. `--status` does not count rounds;
-keeping to this is yours. The mathematician can ask for more ("another review round") or for fewer ("one review
-round is enough"); write what they said under the pace line (`docs/6-pacing.md`).
+**What the confirmation round decides.**
+
+- **Its list of statements is empty: the loop is over.** Put the slips of its second list right, check each
+  correction yourself against what it reports on (a count against the tool that prints it, a time against the
+  commit), and go to "Closing" below. A slip in a page never starts a new round, and the corrected pages are
+  not sent to another reviewer.
+- **It lists a statement: act on it (step 4), then go round again.** A later round is steps 1, 2, 4, 6 and 8;
+  the pages are brought up to date in the same commit as the change they describe.
+
+**Three rounds at most, unless the mathematician says otherwise.** Each round costs about as much as a wave of
+proving. If the third confirmation round still lists a statement, act on it, then stop the loop and say so
+plainly on the cover page and in the handoff: what the last round found, what was done about it, and that no
+round has yet come back without a finding about a statement. `--status` does not count rounds; keeping to this
+is yours. The mathematician can ask for more ("another review round") or for fewer ("one review round is
+enough"); write what they said under the pace line (`docs/6-pacing.md`).
 
 **The pace governs this phase too.** Under "go slower", run the referees and reviewers one after another, and
 use four referee slices (the foundational definitions, the headline theorem, the corrections, coverage) in
 place of one per section. Under the default pace, two or three at a time.
 
-A round that finds nothing is where the loop stops. It is not a proof that nothing is left: in the first run,
-after four rounds of final review, the skeptical referees still found more. Reviewers of one model family share
-blind spots, and all of them read the Lean beside the paper. That is why the reviews have opposite briefs
-(faithful-or-not first, then referees told to assume a mismatch), the main statements are translated back
-without sight of the paper, and the last check is one the mathematician makes personally.
+**Say where you are.** Keep the line `Now:` of the handoff current through this phase (`docs/6-pacing.md`):
+`Now: review round 2 of at most 3, coverage pass running`. The progress page prints it, and it is the only way
+the mathematician can tell an hour of reviews from a session that has stopped.
+
+**Every report is a file its author wrote.** A reviewer, referee or translator writes its answer into the file
+you name in its brief, and you copy that file to its place with a command (`cp`). An answer that reaches you
+only as a message would have to be typed out again by you, thousands of words in which a word can change
+unnoticed; if your tool gives you no other way, say so in the first line of the saved file ("typed out by the
+lead from the reviewer's message").
+
+A confirmation round with no finding about a statement is where the loop stops. It is not a proof that nothing
+is left: in the first run, after four rounds of final review, the skeptical referees still found more.
+Reviewers of one model family share blind spots, and all of them read the Lean beside the paper. That is why
+the reviews have opposite briefs (faithful-or-not first, then referees told to assume a mismatch), the main
+statements are translated back without sight of the paper, and the last check is one the mathematician makes
+personally.
 
 ## Skeptical referees
 
 A reviewer told "check this is faithful" tends to confirm. A referee told "assume it is wrong and show me" finds
-more. Run this once every claim is proved and the first final review has been acted on.
+more. Run this as soon as every claim is proved and the first final review has been acted on: one time, in the
+first round (step 3).
 
 - Split the paper into slices of one section each, plus four cross-cutting slices: the foundational
   definitions on their own; the headline theorem alone, as deeply as possible; the places where the
-  formalization says the paper is wrong; and coverage of the whole paper.
-- One fresh-context referee per slice, on the strongest model available, read-only (they must not build or
-  edit: other agents are working in the checkout). As many at a time as the pace allows (above): one under
+  formalization says the paper is wrong; and coverage of the whole paper. For a paper of under about ten
+  pages the four cross-cutting slices are enough.
+- One fresh-context referee per slice, on the strongest model available, read-only (they must not build, and
+  must not edit anything but the file their report goes in: other agents are working in the checkout). As many at a time as the pace allows (above): one under
   "go slower", two or three otherwise.
 - Forbid them the earlier reviews, `NOTES.md`, the issues and the results pages. They form their own view from
   the TeX and the Lean alone.
@@ -83,7 +120,8 @@ more. Run this once every claim is proved and the first final review has been ac
 > serious first, with exact TeX lines and Lean file:line; then a table, one row per paper item: MATCH / STRONGER /
 > WEAKER / DIFFERENT / MISSING / UNSURE and the reason; then what you did not check.
 
-- Keep their reports, unedited, under `sources/<id>/second-opinion/`, with the brief that was used.
+- Keep their reports, unedited, under `sources/<id>/second-opinion/`, with the brief that was used. A brief
+  stands alone: write it out whole each time, not as "the same as before, except".
 - **An extra, when it is offered: a different model family**, which misses different things. If, and only if,
   the mathematician has another provider's coding agent installed on this machine AND has told you it may be
   used for this work, run the same slices through it, read-only. Never do this on your own initiative, and never
@@ -147,15 +185,19 @@ or to a definition under it in between makes the gate ask for it again.
 
    Never edit these files; `--status` writes them again and compares. If the command is refused, it says which
    statement is not yet reviewed and frozen.
-3. **Give `TEXT.md` to a fresh-context translator** on the strongest model, pasted into its brief whole, legend
-   included. It gets nothing else of this project and is told to open nothing of it: not the repository's own
+3. **Give `TEXT.md` to a fresh-context translator** on the strongest model, as a file: copy it into a new,
+   otherwise empty folder under `scratch/` (`mkdir scratch/translator-1 && cp
+   sources/<id>/back-translation/TEXT.md scratch/translator-1/`; a new folder each time, so that no earlier
+   answer lies beside it), and tell the translator to read that file whole, legend included. It gets nothing
+   else of this project and is told to open nothing of it: not the repository's own
    files, not the paper, not `NOTES.md`, the reviews, the results pages or the git history. It may read
    Mathlib's source under `.lake/packages/mathlib/` to look up what a Mathlib name means exactly, and nothing
    else: guessing at a Mathlib definition (which smoothness class `ContDiff ℝ ⊤` is, what a junk value is) is
    the mistake this allows it to avoid. If your tool can start an agent whose file access is limited to that
-   folder, do that. Its brief:
+   folder, do that. Its brief, with the two file names filled in:
 
-> Translate each of these Lean declarations into plain mathematics, as a careful textbook would state it. You
+> Read the file `scratch/translator-1/TEXT.md` whole.
+> Translate each of the Lean declarations in it into plain mathematics, as a careful textbook would state it. You
 > have not seen the paper they formalize and must not guess what was intended: say what is written. State
 > exactly what is assumed and what is concluded, including every hypothesis carried by a structure or a
 > typeclass, every quantifier in its order, and every convention that changes the meaning (values given to
@@ -167,34 +209,55 @@ or to a definition under it in between makes the gate ask for it again.
 > `--` under a declaration is a note from the program that printed it. For the exact meaning of a Mathlib name
 > you may read Mathlib's source under `.lake/packages/mathlib/`; open no other file. Answer with one section
 > for each declaration, in the order given, every one of them, each under a heading line that is `## ` followed
-> by its placeholder and nothing else (`## Def1`). Use `$…$` for mathematics.
+> by its placeholder and nothing else (`## Def1`); use no other heading that begins with a placeholder. Write
+> mathematics between `$` signs and use no HTML. Write your answer into the file
+> `scratch/translator-1/OUTPUT.md`, the sections and nothing else, and reply only that it is written.
 
-4. **Save the answer as it came** in `sources/<id>/back-translation/OUTPUT.md`, under a first line
-   `Text version: <the number --translate printed>`. Do not correct it, shorten it or put names back in it. The
-   gate looks for the section of every declaration; if one is missing, or the headings have another form, ask
-   the translator again for the whole answer in that form. Never write or complete a section yourself. If the
+4. **Save the answer as it came**, by a command, under the first line of the text it answers
+   (`Text version: …`):
+
+   ```bash
+   { head -n 1 scratch/translator-1/TEXT.md; echo; cat scratch/translator-1/OUTPUT.md; } > sources/<id>/back-translation/OUTPUT.md
+   ```
+
+   Do not correct it, shorten it or put names back in it, and do not type it out again. The
+   gate looks for the section of every declaration; if one is missing, the headings have another form, or the
+   answer holds HTML or a code block that is not closed, ask the translator again for the whole answer in the
+   form the gate names. Never write, complete or repair a section yourself. If the
    translator misread something, that is a finding about how readable the statement is: say so in `PAPER.md`
    (next step), under that statement, and have a second fresh translator answer the whole text if it matters.
 5. **Quote the paper** in `sources/<id>/back-translation/PAPER.md`: for each main statement a heading line
    `## <its Lean name>`, and under it the paper's own sentence, word for word, with where it stands (the label
-   and the TeX line). A remark of yours may follow the quotation, marked as yours. This file is the only part
-   of the page that you write.
+   and the TeX line). Quote the TeX as it is, as plain lines (the page marks them as a quotation), with one
+   change so that the formulas show: displayed formulas between `$$` and `$$` in place of `\[ … \]` or an
+   `equation` environment, and no `\label{…}`. A remark of yours may follow the quotation, marked as yours and
+   kept to a sentence or two: the author is to read the translation, not your account of it. This file is the
+   only text on the page that you write; the headings of its entries are the names `RESULTS.md` gives the
+   results, so write those names as the paper has them ("Theorem 2.4"; for a sentence without a number, where
+   it stands, not a paraphrase of it).
 6. **Have the gate write the page**: `python3 tools/check.py --page`. `MAIN-STATEMENTS.md` then holds, for each
-   main statement, the quotation from `PAPER.md`, the translator's section word for word, which declarations
-   it rests on, and the Lean text folded under it; then every declaration they rest on, the same way. It keeps
-   the placeholders: the author judges whether `Def3` is their object by what its definition says, as the
-   translator had to, and is not helped by a name. It says how many of the paper's statements are on it and
-   names the others, and names what was left out if the paper was narrowed (`out of scope:`). Never edit the
-   page: the gate compares it with what it would write, and `tools/progress.py` rewrites it whenever the
-   paper's list of results changes. If a statement changes, the page says, until the new translation is on
-   file, that there is nothing to read at present, so the author is never shown a translation of statements
-   that are no longer the ones being proved.
+   main statement, whether it is proved yet, the quotation from `PAPER.md`, the translator's section word for
+   word, which declarations it rests on, and the Lean text folded under it; then every declaration they rest
+   on, the same way. It keeps the placeholders: the author judges whether `Def3` is their object by what its
+   definition says, as the translator had to, and is not helped by a name (the real name is folded away with
+   the Lean text). It says how many of the paper's statements are on it and names the others, names what was
+   left out if the paper was narrowed (`out of scope:`), and names every item of the paper that `RESULTS.md`
+   records as `no claim:` or `cited background:`, so that the author sees what was not put into Lean at all.
+   Because both files go on the page as they are, the gate refuses HTML in `OUTPUT.md` and `PAPER.md` (a
+   comment or a `<details>` would hide what follows) and a code block left open. Never edit the page: the gate
+   compares it with what it would write, and `tools/progress.py` rewrites it whenever the paper's list of
+   results changes. If a statement changes, the page says, until the new translation is on file, that there is
+   nothing to read at present, so the author is never shown a translation of statements that are no longer the
+   ones being proved.
 
    Do not reconcile the translation with the paper. Where they differ, that is a finding: adjudicate it like
    any other.
-7. **The first time, tell the mathematician once**, in two sentences: that `MAIN-STATEMENTS.md` now holds
-   their main statements as the Lean has them, that reading it against the paper now is the cheapest moment to
-   catch a wrong statement, and that the work goes on meanwhile. Do not wait for an answer. If they report a
+7. **Tell the mathematician when the gate says to.** `--page` ends by saying whether this is the first page,
+   a page whose statements have changed, or the same statements as before. The first time, tell them in two
+   sentences: that `MAIN-STATEMENTS.md` now holds their main statements as the Lean has them, that reading it
+   against the paper now is the cheapest moment to catch a wrong statement, and that the work goes on
+   meanwhile. When the statements on it have changed, tell them in one sentence that the page is new and which
+   entries changed or were added: they may have read the old one. Do not wait for an answer. If they report a
    difference, it is a statement-review finding of the highest priority.
 
 When a main statement or a definition under it changes, the text version changes with it, and the progress page
@@ -206,13 +269,15 @@ so an answer on file always answers exactly the text Lean prints now: if `--stat
 come out differently (a renamed bound variable is enough), it asks for `--translate` and a new answer.
 
 What the gate cannot check: that the translator saw only `TEXT.md`, and that `OUTPUT.md` is its answer
-unchanged. Those two rest on you.
+unchanged. Those two rest on you; a file copied by a command is how you keep the second.
 
 ## The pages the mathematician reads
 
-When the paper is done the repository is handed to a mathematician who does not read Lean. Before the work is
-finished, write these at the top level, in plain mathematical language (math in `$…$`; GitHub renders it), and
-from then on keep them true in the same commit as any change they describe:
+When the paper is done the repository is handed to a mathematician who does not read Lean. In the first round,
+before its confirmation round, write these at the top level, in plain mathematical language (math in `$…$`;
+GitHub renders it), and from then on keep them true in the same commit as any change they describe. What is
+not known yet (how the reviews ended, the timings of the fresh-copy check) is left out until "Closing" below:
+left out, not written as a placeholder and not written in the past tense about something still to be done.
 
 | Page | Content |
 |---|---|
@@ -227,8 +292,8 @@ from then on keep them true in the same commit as any change they describe:
 
 Rules for these pages:
 
-- They are checked like everything else. The final confirmation reviewer reads `CORRECTIONS.md` and
-  `HOW-TO-READ.md` against the TeX and the Lean.
+- They are checked like everything else: the first confirmation reviewer reads every one of them, each
+  against the TeX, the Lean and the record it reports on (step 8).
 - Numbers come from the tools (`tools/progress.py`, a line count, measured timings), not from memory.
 - `HOW-TO-VERIFY.md` is true only if you did it: clone this repository into a new folder under `scratch/`
   (`git clone . scratch/fresh` works; no remote is needed, and `scratch/` is not committed), fetch the Mathlib
@@ -250,10 +315,24 @@ Rules for these pages:
 - Commit `PROGRESS.md` once the paper is done (remove it from `.gitignore`), so the counts travel with the
   repository.
 
+## Closing
+
+When the last confirmation round has listed no statement (or the round limit is reached), in this order:
+
+1. Put right what it listed about the pages, and write on the cover page how the reviews ended: the rounds
+   that were run, what the last one found, what was done about it.
+2. `python3 tools/check.py --status` until it lists nothing. Commit.
+3. The fresh-copy check of `HOW-TO-VERIFY.md` (above), on that commit. Then write its timings into
+   `HOW-TO-VERIFY.md`, with the sentence that they were measured on a fresh copy of the commit before the one
+   that added them, and commit. That last commit changes one page and nothing Lean reads; the check is not
+   run again for it.
+4. Go through the list under "Done". Then tell the mathematician (`docs/0-start.md`, C).
+
 ## Done
 
 A paper is done when all of these hold. `python3 tools/check.py --status` checks the ones a program can check
-and lists what it still finds missing; the rest are yours to check:
+and lists what it still finds missing. When it says "Finished", that part is done and no more: the rest are
+yours to check, and the work is finished when you have:
 
 - every row of `RESULTS.md` done (each claim it names `PROVED` or `DEFINED`), and every claim in `claims.txt`
   named by a row; no `sorry` or `admit` in the text of `Library/` or `Papers/`, and no compiled declaration,
@@ -262,16 +341,17 @@ and lists what it still finds missing; the rest are yours to check:
 - every frozen statement has its row in `REVIEW.md`, and the paper's `Sanity.lean` shows that the hypotheses of
   the results can be satisfied and tests each definition on a standard example and on a near-miss
   (`docs/3-statements.md`);
-- a final review, a coverage pass and a skeptical-referee round have each been run, every finding has a recorded
-  decision, and the last confirmation round found no statement that says less than the paper under its own name
-  (or the round limit was reached, and the cover page says what the last round found);
+- a final review, a coverage pass, a skeptical-referee round and a confirmation round have each been run and
+  their reports are on file, every finding has a recorded decision, and the last confirmation round listed no
+  finding about a statement (or the round limit was reached, and the cover page says what the last round
+  found);
 - `MAIN-STATEMENTS.md` is the page the gate writes from the translator's answer to the text the gate wrote, for
   the statements as they are now, and every difference from the paper's sentences that it showed has been
   settled;
 - if results were left out at the mathematician's request, `SCOPE.md` holds their words and the cover page and
   `MAIN-STATEMENTS.md` say what was left out;
 - no issue about a statement, a definition or the paper is open;
-- the pages above exist and are current;
+- the pages above exist, are complete (nothing left to fill in) and are current;
 - a fresh clone builds and passes the gate;
 - what was deliberately left unproved (optional strengthenings, sentences that are citations of other work) is
   listed, with the reason, in `NOTES.md` and on the cover page.

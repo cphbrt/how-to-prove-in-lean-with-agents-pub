@@ -140,7 +140,9 @@ You are then the lead: you choose targets, integrate results and keep the state 
   folder under `scratch/worktrees/` (which git ignores) so that nothing is written outside the folder (symlink
   `.lake/packages`, copy `.lake/build`), integrate in another, keep main buildable at every commit, and update
   the provers' worktree after each integration so later agents can import earlier agents' files. Never run two
-  `lake build`s in one checkout at once.
+  `lake build`s in one checkout at once. The paper is not in a worktree (`sources/<id>/source/` is not
+  committed): put the passage a prover needs into its brief, or give it the path of the file in the main
+  checkout to read.
 - **Keep an open input as a named proposition with a conditional theorem**, not as a `sorry` in `Papers/`: the
   final claim is then a one-line corollary when the input is proved, and the library never contains a `sorry`.
 - **Ask every agent to report "edits still to apply" if it has to stop early.**
@@ -165,9 +167,9 @@ so a number found by a script must be verified inside Lean (by `decide`, `norm_n
 not by `native_decide`. And say so when a claim rests only on numerics: "no counterexample found up to size 6"
 is a note, not a result. Keep scripts in `scratch/`, run them locally, and keep their resource use modest.
 `python3` is already required. If a script needs a package such as `numpy`, install it inside the project
-folder and nowhere else: `python3 -m venv scratch/.venv`, then `scratch/.venv/bin/pip install numpy`, and run
+folder and nowhere else: `python3 -m venv scratch/.venv`, then `scratch/.venv/bin/pip install --no-cache-dir numpy`, and run
 the script with `scratch/.venv/bin/python`. If `python3 -m venv` fails (some Linux systems ship Python without
-it), use `python3 -m pip install --target scratch/pylib numpy` and run the script with
+it), use `python3 -m pip install --no-cache-dir --target scratch/pylib numpy` and run the script with
 `PYTHONPATH=scratch/pylib python3`; if that fails too, do without the package. Never install into the system's
 or the user's Python, and never ask for `sudo`.
 

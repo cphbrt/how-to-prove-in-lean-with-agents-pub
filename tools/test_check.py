@@ -192,7 +192,7 @@ class Project:
 
     def fingerprints(self, paper="p"):
         code, out = self.gate(paper, "--fingerprint")
-        found = {name: fp for fp, name in re.findall(r"^([0-9a-f]{64})  (\S+)$", out, flags=re.M)}
+        found = {name: fp for fp, name in re.findall(r"^([0-9a-f]{64})  (\S.*)$", out, flags=re.M)}
         assert found, out
         return found
 
@@ -201,7 +201,7 @@ class Project:
         fps = fingerprints or self.fingerprints(paper)
         f = self.root / "sources" / paper / "REVIEW.md"
         text = f.read_text() if f.exists() else "| Lean name | Verdict | Fingerprint | Notes |\n|---|---|---|---|\n"
-        f.write_text(text + "".join(f"| `{n}` | {verdict} | `{fps[n]}` | |\n" for n in (names or fps)))
+        f.write_text(text + "".join("| `{}` | {} | `{}` | |\n".format(n.replace("|", "\\|"), verdict, fps[n]) for n in (names or fps)))
 
     def module(self):
         """The project's own copy of the gate, loaded as a Python module (its ROOT is this project)."""
@@ -321,6 +321,11 @@ class Baseline(GateTest):
         code, st, out = p.check()
         self.assertEqual(code, 0, out)
         self.assertEqual(st, {c: "UNFROZEN" for c in CLAIMS}, out)
+        # (found in a test run: a definition was said to have a complete proof)
+        with_claims(p, CLAIMS + ["P.top"])
+        out = p.check()[2]
+        self.assertRegex(out, r"UNFROZEN +P\.top +\(it is written out in full, but the statement is not yet reviewed")
+        self.assertRegex(out, r"UNFROZEN +P\.plain +\(its proof is complete, but the statement is not yet reviewed")
 
     def test_missing_claim(self):
         p = self.world()
@@ -1362,9 +1367,18 @@ class ProgressPage(GateTest):
         p.write("sources/p/FINAL-REVIEW.md", "  \n")
         self.assertIn("Final review of the statements: not yet done", self.page(p)[0])
         p.write("sources/p/FINAL-REVIEW.md", "Round 1: every statement read against the paper.\n")
-        md, html = self.page(p)
-        self.assertIn("Final review of the statements: done.", md)
-        self.assertIn("Final review of the statements: done.", html)
+        p.write("sources/p/FINAL-REVIEW-2.md", "Round 2: nothing.\n")
+        p.write("sources/p/FINAL-REVIEW-notes.md", "Not a report of a round.\n")
+        p.write("sources/p/COVERAGE.md", "Every sentence has a claim.\n")
+        p.write("sources/p/COVERAGE-2.md", " \n")
+        p.write("sources/p/second-opinion/a.md", "MATCH\n")
+        p.write("sources/p/second-opinion/b.md", "MATCH\n")
+        # Found in a test run: "Final review: done" stood on the page while its findings were being worked on.
+        for text in self.page(p):
+            self.assertIn("Review reports on file since the last result was proved: final review 2, coverage pass 1, "
+                          "skeptical referees 2, confirmation round 0.", text)
+            self.assertIn("not that what it found is settled", text)
+            self.assertNotIn("Final review of the statements: done", text)
 
     def test_no_proved_row_with_a_shortcut(self):
         p = self.world()
@@ -1441,7 +1455,9 @@ def finished(p, paper="p", claims=CLAIMS):
     """Turn the frozen world into a finished paper: everything `--status` asks for is on file."""
     p.write(f"sources/{paper}/RESULTS.md", results_table(claims, "| Remark 9 | main.tex:9 | | | cited background: [3] |\n"))
     p.write(f"sources/{paper}/FINAL-REVIEW.md", "Round 2 found nothing.\n")
+    p.write(f"sources/{paper}/COVERAGE.md", "Every sentence of the paper is matched to a claim.\n")
     p.write(f"sources/{paper}/second-opinion/section-1.md", "Referee report: MATCH on every item.\n")
+    p.write(f"sources/{paper}/CONFIRMATION.md", "Statements: nothing. Pages: nothing.\n")
     for page in ("MAIN-STATEMENTS.md", "CORRECTIONS.md", "DIFFERENT-PROOFS.md", "HOW-TO-READ.md", "HOW-TO-VERIFY.md",
                  "RESOURCES.md", "HOW-IT-WAS-MADE.md"):
         p.write(page, f"# {page}\n\nWritten.\n")
@@ -1495,12 +1511,14 @@ class Finished(GateTest):
         p = self.world()
         code, out = self.status(p)
         self.assertEqual(code, 1, out)
-        for why in ("no final review on file", "no skeptical-referee report on file", "pages for the mathematician not yet written: "
+        for why in ("no final review on file", "no coverage pass on file", "no skeptical-referee report on file",
+                    "no confirmation round on file", "pages for the mathematician not yet written: "
                     "MAIN-STATEMENTS.md, CORRECTIONS.md, DIFFERENT-PROOFS.md, HOW-TO-READ.md, HOW-TO-VERIFY.md, RESOURCES.md, HOW-IT-WAS-MADE.md"):
             self.assertIn(why, out)
 
     FILES = {"sources/p/FINAL-REVIEW.md": "no final review on file", "sources/p/second-opinion/section-1.md":
-             "no skeptical-referee report on file", "Papers/P/Sanity.lean": "Papers/P/Sanity.lean, the tests of the definitions, is missing or has no test",
+             "no skeptical-referee report on file", "sources/p/COVERAGE.md": "no coverage pass on file",
+             "sources/p/CONFIRMATION.md": "no confirmation round on file", "Papers/P/Sanity.lean": "Papers/P/Sanity.lean, the tests of the definitions, is missing or has no test",
              **{page: "pages for the mathematician not yet written: " + page for page in
                 ("MAIN-STATEMENTS.md", "CORRECTIONS.md", "DIFFERENT-PROOFS.md", "HOW-TO-READ.md", "HOW-TO-VERIFY.md", "RESOURCES.md", "HOW-IT-WAS-MADE.md")}}
 
@@ -2051,6 +2069,7 @@ class Rows(GateTest):
         self.assertIn("paper p: 8 of 9 results proved", out)
         self.assertIn("Theorem 9", out)
         p.edit("sources/p/RESULTS.md", "| | Theorem 9 | still to state |\n", "")
+        p.gate("--page")
         code, out = self.status(p)
         self.assertEqual(code, 0, out)
 
@@ -2730,6 +2749,7 @@ class Tables(GateTest):
         p = finished(self.world())
         p.write("sources/p/RESULTS.md", "| Result | Where | **Lean name** | Status | _Notes_ |\n| :-- | :-: | --- | - | --: |\n"
                 + "".join(f"| Lemma {i} | main.tex:{i} | `{c}` | proved | – |  \n" for i, c in enumerate(CLAIMS, 1)))
+        p.gate("--page")
         code, out = p.gate("--status")
         self.assertEqual((code, reasons(out)), (0, []), out)
 
@@ -4126,7 +4146,7 @@ class Text(GateTest):
                      r"opaque Const\d+ : Nat\n  -- a constant of which Lean knows only this type",
                      r"theorem Thm\d+ :",
                      r"-- instance arguments, which the text above does not show, use: Inst\d+",
-                     r"-- implicit arguments, which the text above does not show, use: Def\d+\n",
+                     r"@Def\d+ Def\d+ \(3 : Nat\)",       # an implicit argument that nothing printed determines
                      r"structure Structure\d+ : Type where\n  field1 : Nat\n  field2 : field1 < \(100 : Nat\)\n"
                      r"  -- the field field1 may be left out when a value of this type is written down: it has a default\n"
                      r"  -- the field field2 may be left out",
@@ -4237,23 +4257,168 @@ class Text(GateTest):
 
     def test_a_helper_that_lean_shows_by_name_stops_everything(self):
         # The helper is not one of the declarations written out, so it has no placeholder; its name says `rank`.
-        p = self.project(Project({"Papers/L/Statements.lean": """            namespace L
-            inductive Tint where
-              | pale
-              | deep (level : Nat)
-            def Tint.rank : Tint → Nat
-              | .pale => 0
-              | .deep l => l + 1
-            theorem helper_named : @Tint.rank.match_1 = @Tint.rank.match_1 := rfl
-            end L
-            """}, ["L.helper_named"]))
-        freeze(p, ["L.helper_named"])
-        p.write("sources/p/main.txt", "L.helper_named\n")
+        # (The second spelling: a name between «» with a space in it is one name, not two words.)
+        for rank in ("Tint.rank", "«the rank»"):
+            p = self.project(Project({"Papers/L/Statements.lean": """                namespace L
+                inductive Tint where
+                  | pale
+                  | deep (level : Nat)
+                def RANK : Tint → Nat
+                  | .pale => 0
+                  | .deep l => l + 1
+                theorem helper_named : @RANK.match_1 = @RANK.match_1 := rfl
+                end L
+                """.replace("RANK", rank)}, ["L.helper_named"]))
+            freeze(p, ["L.helper_named"])
+            p.write("sources/p/main.txt", "L.helper_named\n")
+            code, out = p.gate("p", "--translate")
+            self.assertNotEqual(code, 0, out)
+            self.assertIn("names withheld", out)
+            self.assertIn(f"L.{rank}.match_1", out)
+            self.assertFalse(p.path("sources/p/back-translation").exists())
+
+    def test_what_a_reader_cannot_work_out_is_printed(self):
+        # Found by a reviewer, each of them. Lean leaves out what its elaborator could fill in again; a reader is
+        # not an elaborator. Two bounds in an implicit argument printed as `Bounded f → Bounded f`; a false
+        # statement about two types printed as `HasElem → HasElem`; one definition at two universe levels printed
+        # alike; the statement beside a proof printed without the instance it is about; a proof under a proof
+        # shown by its made-up name; an empty list of what, not said.
+        p = self.project(Project({"Papers/V/Statements.lean": """            structure Crate (α : Type) where
+              weight : Nat
+            def hollow {α : Type} : Crate α := ⟨0⟩
+            namespace V
+            class Size (α : Type) where
+              size : α → Nat
+            class Wide (α : Type) extends Size α where
+              width : α → Nat
+            instance boolSize : Size Bool := ⟨fun _ => 1⟩
+            def flat : Size Bool := ⟨fun _ => 0⟩
+            open Classical in
+            noncomputable def classy (p : Prop) : Nat := if p then 1 else 0
+            def Bounded {C : Nat} (f : Nat → Nat) : Prop := ∀ x, f x ≤ C
+            def HasElem {α : Type} : Prop := Nonempty α
+            def UBox.{u} : Prop := Nonempty (Type u)
+            def TwoU.{u, v} : Prop := Nonempty (Type u) → Nonempty (Type v)
+            noncomputable def pick (α : Type) (first second : Size α) (x : α) : Nat :=
+              Classical.choose (⟨@Size.size α first x + 1, Nat.lt_succ_self _⟩ : ∃ k : Nat, @Size.size α first x < k)
+            noncomputable def nested : Nat :=
+              Classical.choose
+                (⟨Classical.choose (⟨7, by decide⟩ : ∃ k : Nat, 5 < k),
+                  ⟨Classical.choose_spec (⟨7, by decide⟩ : ∃ k : Nat, 5 < k), rfl⟩⟩ :
+                  ∃ m : Nat, 5 < m ∧ m = Classical.choose (⟨7, by decide⟩ : ∃ k : Nat, 5 < k))
+            theorem hidden.{u} (f : Nat → Nat) (α : Type) (m₁ m₂ : Size α) (x : α) (s : Size Nat) :
+                (Bounded (C := 1) f → Bounded (C := 2) f) ∧ (@HasElem Nat → @HasElem Empty)
+                  ∧ (UBox.{0} → UBox.{u}) ∧ TwoU.{0, 1} ∧ pick α m₁ m₂ x = nested
+                  ∧ @Size.size Nat s 3 = 3
+                  ∧ (List.nil : List Nat) = List.nil ∧ (List.nil : List Empty).length = 0
+                  ∧ (hollow : Crate Nat) = hollow := sorry
+            theorem which (α : Type) (w₁ w₂ : Wide α) (x : α) :
+                @Size.size Bool flat true = 0 ∧ Size.size true = 1
+                  ∧ @Size.size α w₁.toSize x = @Size.size α w₂.toSize x ∧ classy True = 1 := sorry
+            end V
+            """}, ["V.hidden", "V.which"]))
+        freeze(p, ["V.hidden", "V.which"])
+        p.write("sources/p/main.txt", "V.hidden\nV.which\n")
+        code, out = p.gate("p", "--translate")
+        self.assertEqual(code, 0, out)
+        text, lean = p.read("sources/p/back-translation/TEXT.md"), p.read("sources/p/back-translation/LEAN.md")
+        body = text[text.index("````lean"):]
+        for part in (r"@Def\d+ \(1 : Nat\) f → @Def\d+ \(2 : Nat\) f",
+                     r"@Def\d+ Nat → @Def\d+ Empty",
+                     r"def Def\d+\.\{u\} : Prop :=", r"Def\d+\.\{0\} → Def\d+\.\{u\}",
+                     r"def Def\d+\.\{u, v\} : Prop :=", r"Def\d+\.\{0, 1\}",
+                     # the statement beside the proof says which of the two instances it is about
+                     r"\(⋯ :\s+∃ \(?k : Nat\)?,\s+@Class\d+\.field1 α a1 x < k\)",
+                     # the one instance there can be is not written out
+                     r"[^@]Class\d+\.field1 \(3 : Nat\) = \(3 : Nat\)",
+                     r"\(\[\] : List Nat\) = \(\[\] : List Nat\)", r"List\.length \(\[\] : List Empty\) = \(0 : Nat\)",
+                     # a type printed beside a term is printed under its placeholder too
+                     r"\(Def\d+ : Structure\d+ Nat\) = \(Def\d+ : Structure\d+ Nat\)"):
+            self.assertRegex(body, part)
+        for part in (r"@Class\d+\.field1 Bool Def\d+ Bool\.true = \(0 : Nat\)",       # not the instance of the type: said
+                     r"[^@]Class\d+\.field1 Bool\.true = \(1 : Nat\)",                 # the instance of the type: left out,
+                     r"-- instance arguments, which the text above does not show, use: Inst\d+",     # and named below
+                     # an instance that is written out is written out all the way down
+                     r"@Class\d+\.field1 α \(@Class\d+\.field1 α w₁\) x = @Class\d+\.field1 α \(@Class\d+\.field1 α w₂\) x",
+                     # which instance decides an `if` is never shown, whatever Lean picked
+                     r"fun \(p : Prop\) ↦ if p then \(1 : Nat\) else \(0 : Nat\)"):
+            self.assertRegex(body, part)
+        self.assertNotIn("Decidable", body)
+        for name in ("_proof", "V.", "Size", "Bounded", "HasElem", "UBox", "TwoU", "pick", "nested", "Crate", "hollow", "weight",
+                     "Wide", "flat", "classy", "boolSize", "«", "✝"):
+            self.assertNotIn(name, body)
+        for part in ("@V.Bounded (1 : Nat) f → @V.Bounded (2 : Nat) f", "@V.HasElem Nat → @V.HasElem Empty", "V.UBox.{0} → V.UBox.{u}",
+                     "V.TwoU.{0, 1}", "def V.TwoU.{u, v} : Prop :="):
+            self.assertIn(part, lean)
+        self.assertNotIn("_proof", lean)
+
+    def test_notation_of_a_borrowed_library_is_switched_off(self):
+        # Found by a reviewer: a library kept under vendor/ has module names of its own (`Borrowed`, not
+        # `vendor.…`), and its notation was printed as if it were Lean's.
+        p = self.project(Project({"Papers/W/Statements.lean": """            import Borrowed
+            namespace W
+            theorem uses (n : Nat) : SECRETNEXT(n) = Borrowed.twice n ∨ True := Or.inr trivial
+            end W
+            """}, ["W.uses"]))
+        p.path("lakefile.toml").write_text(LAKEFILE + '\n[[lean_lib]]\nname = "Borrowed"\nsrcDir = "vendor/borrowed"\n')
+        p.write("vendor/borrowed/SOURCE.md", "From elsewhere.\n")
+        p.write("vendor/borrowed/Borrowed.lean", 'notation "SECRETNEXT(" n ")" => Nat.succ n\ndef Borrowed.twice (n : Nat) : Nat := 2 * n\n')
+        freeze(p, ["W.uses"])
+        p.write("sources/p/main.txt", "W.uses\n")
+        code, out = p.gate("p", "--translate")
+        self.assertEqual(code, 0, out)
+        text = p.read("sources/p/back-translation/TEXT.md")
+        body = text[text.index("````lean"):]
+        self.assertRegex(body, r"Nat\.succ n = Def\d+ n ∨ True")
+        self.assertRegex(body, r"def Def\d+ : Nat → Nat :=")                              # what is borrowed is written out too
+        for name in ("SECRET", "Borrowed", "twice"):
+            self.assertNotIn(name, body)
+
+    def test_names_that_a_table_would_cut(self):
+        # Found by a reviewer: a name between «» may hold a bar or a space. The bar cut the row of NAMES.md in
+        # two, the statement fell off the list of main statements, and no quotation was asked for it.
+        names = ["X.«a|b»", "X.«thm 1»"]
+        p = self.project(Project({"Papers/X/Statements.lean": """            namespace X
+            theorem «a|b» : True := trivial
+            theorem «thm 1» : True ∧ True := ⟨trivial, trivial⟩
+            end X
+            """}, names))
+        freeze(p, names)
+        p.write("sources/p/main.txt", "".join(n + "\n" for n in names))
+        code, out = p.gate("p", "--translate")
+        self.assertEqual(code, 0, out)
+        self.assertIn("| `Thm1` | `X.«a\\|b»` | nothing of this project |", p.read("sources/p/back-translation/NAMES.md"))
+        answered(p)
+        code, out = p.gate("--page")
+        self.assertEqual(code, 1, out)
+        self.assertIn("PAPER.md does not quote the paper for every main statement once (nothing for X.«a|b», X.«thm 1»)", out)
+        p.write("sources/p/back-translation/PAPER.md", "## `X.«a|b»`\n\nThe first sentence.\n\n## X.«thm 1»\n\nThe second sentence.\n")
+        code, out = p.gate("--page")
+        self.assertEqual(code, 0, out)
+        page = p.read("MAIN-STATEMENTS.md")
+        self.assertIn("2 of the 2 statements that are written in Lean for this paper are on this page", page)
+        for n, sentence in zip(names, ("The first sentence.", "The second sentence.")):
+            self.assertIn(f"<code>{n}</code>", page)
+            self.assertIn("> " + sentence, page)
+        self.assertNotIn("this is <code>?</code>", page)
+
+    def test_a_part_of_a_declaration_is_not_a_main_statement(self):
+        # A field of a structure is written out with the structure, not by itself: the page would have no text for it.
+        names = ["Y.Box", "Y.Box.width"]
+        p = self.project(Project({"Papers/Y/Statements.lean": """            namespace Y
+            structure Box where
+              width : Nat
+            end Y
+            """}, names))
+        freeze(p, names)
+        p.write("sources/p/main.txt", "Y.Box.width\n")
         code, out = p.gate("p", "--translate")
         self.assertNotEqual(code, 0, out)
-        self.assertIn("names withheld", out)
-        self.assertIn("L.Tint.rank.match_1", out)
+        self.assertIn("Y.Box.width is a part of another declaration", out)
         self.assertFalse(p.path("sources/p/back-translation").exists())
+        p.write("sources/p/main.txt", "Y.Box\n")
+        code, out = p.gate("p", "--translate")
+        self.assertEqual(code, 0, out)
 
     def test_what_lean_does_not_print_is_said(self):
         # Found by a reviewer, each of them: two instances of one class in one statement printed alike; a proof
@@ -4288,19 +4453,22 @@ class Text(GateTest):
         self.assertEqual(code, 0, out)
         text, lean = p.read("sources/p/back-translation/TEXT.md"), p.read("sources/p/back-translation/LEAN.md")
         body = text[text.index("````lean"):]
-        for part in (r"∀ \(α : Type\) \(a1 a2 : Class\d+ α\) \(x : α\),\s+@Class\d+\.field1 α a1 x = Class\d+\.field1 x →",
+        for part in (r"∀ \(α : Type\) \(a1 a2 : Class\d+ α\) \(x : α\),\s+@Class\d+\.field1 α a1 x = @Class\d+\.field1 α a2 x →",
                      r"Classical\.choose \(⋯ : ∃ \(?k : Nat\)?, \(2 : Nat\) < k\)",
                      r"Nat\.succ Def\d+ > \(0 : Nat\)",
-                     r"-- universe levels, which the text above does not show: Def\d+ is used at universe level 0",
+                     r"def Def\d+\.\{u\} : Prop :=", r"Def\d+\.\{0\} ∧",
                      r"  field3 : Class\d+\.field1 field1 ≤ Class\d+\.field1 field2\n  -- instance arguments, which the text above does not show, use: Inst\d+",
                      r"-- the field Structure\d+\.field1 \(of a structure this one extends\) may be left out",
                      # the statement beside a proof is printed from the type of a field: with placeholders, too
                      r"\(⋯ : Class\d+\.field1 \(Structure\d+\.field1 f\) ≤ Class\d+\.field1 \(Structure\d+\.field2 f\)\)"):
             self.assertRegex(body, part)
+        self.assertRegex(body, r"-- implicit arguments, which the text above does not show, use: [^\n]*Structure\d+\.field3\b")
         self.assertNotRegex(body, r"implicit arguments, which the text above does not show, use:[^\n]*Structure\d+\.field[12]\b")
         for name in ("SECRET", "_proof", "U.", "Size", "first", "second", "chosen", "depth"):
             self.assertNotIn(name, body)
-        self.assertIn("@U.Size.size α first x = U.Size.size x →", lean)
+        self.assertIn("@U.Size.size α first x = @U.Size.size α second x →", lean)
+        self.assertIn("U.Small.{0} ∧", lean)
+        self.assertIn("def U.Small.{u} : Prop :=", lean)
         self.assertNotIn("SECRET", lean)
         self.assertNotIn("_proof", lean)
 
@@ -4318,7 +4486,11 @@ class Translated(GateTest):
         p = finished(self.world())
         code, out = p.gate("--status")
         self.assertEqual(code, 0, out)
-        self.assertIn("paper p: 2 of 8 statements translated back for the mathematician's own check", out)
+        self.assertIn("paper p: MAIN-STATEMENTS.md shows 2 of its 8 statements, the ones named in main.txt, translated "
+                      "back for the mathematician's own check", out)
+        # Found in a test run: the word "Finished" was taken for the end an hour before the last reviews were made.
+        self.assertIn("That is all a program can check. Before you tell the mathematician, go through the rest of the "
+                      "list under \"Done\" in docs/9-finishing.md", out.strip().splitlines()[-1])
 
     def test_no_main_statements_named(self):
         p = finished(self.world())
@@ -4350,7 +4522,9 @@ class Translated(GateTest):
 
     def test_what_is_on_the_page(self):
         p = finished(self.world())
-        p.write("sources/p/RESULTS.md", results_table(CLAIMS, "| Theorem 9 | main.tex:90 | | | out of scope: Sections 1 to 4 only |\n"))
+        p.write("sources/p/RESULTS.md", results_table(CLAIMS, "| Theorem 9 <details> | main.tex:90 | | | out of scope: Sections 1 to 4 only |\n"
+                                                              "| Remark 10 | main.tex:99 | | | no claim: an aside |\n"
+                                                              "| Theorem 11 | main.tex:120 | | | cited background: [3] |\n"))
         p.write("sources/p/SCOPE.md", "The author: Sections 1 to 4 only.\n")
         p.write("sources/p/back-translation/PAPER.md", f"## {CLAIMS[0]}\n\nFor every $n$, the base is positive (main.tex:12).\nA second line.\n\n"
                                                          f"### `{CLAIMS[1]}`\n\nThe other sentence.\n")
@@ -4360,18 +4534,30 @@ class Translated(GateTest):
         version = re.match(r"Text version: (" + VERSION + ")", names).group(1)
         main = dict(re.findall(r"(?m)^\| `(\w+)` \| `([\w.]+)` \| a main statement \|$", names))
         self.assertEqual(sorted(main.values()), sorted(CLAIMS[:2]))
-        self.assertIn(f"Text version: {version}\n", page)
+        self.assertIn(f"Text version: {version} (this number names the exact Lean text", page)
+        self.assertNotRegex(page, r"It rests on `[^`]+`, each translated")          # (one definition is not "each")
         self.assertIn("2 of the 8 statements that are written in Lean for this paper are on this page", page)
-        self.assertIn("Not on this page: " + ", ".join(f"Lemma {i + 1} (`{c}`)" for i, c in enumerate(CLAIMS) if i >= 2) + ".", page)
-        self.assertIn("**Part of the paper only.** At your request 1 of its results were left out and are not proved: Theorem 9.", page)
+        self.assertIn("on this page, each with every definition it rests on. The other 6 are named at the end of this section.", page)
+        self.assertIn("### Written in Lean for this paper and not on this page\n\n"
+                      + "".join(f"- Lemma {i + 1} (`{c}`)\n" for i, c in enumerate(CLAIMS) if i >= 2) + "\nPut together from", page)
+        # (what RESULTS.md calls a result is text on the page, not HTML that could fold the rest of it away)
+        self.assertIn("**Part of the paper only.** At your request 1 of its results were left out and are not proved: Theorem 9 &lt;details>.", page)
+        # found by a reviewer: results recorded as stating nothing or as quoted were nowhere on the page
+        self.assertIn("2 numbered item(s) of the paper are not written in Lean at all", page)
+        self.assertIn("other work: Remark 10, Theorem 11. If one of them is a result of yours", page)
+        self.assertIn("Every statement on this page is proved.", page)
+        self.assertEqual(page.count("**Proved.** Lean has checked a proof of this statement"), 2)
+        self.assertNotIn("Lean has checked the proofs", page)
         for ph, name in main.items():
-            self.assertIn(f"In the Lean files this is `{name}`.", page)
+            # the name the formalizer chose stands under the translation, folded away, not above it
+            self.assertIn(f"<details><summary>The Lean text (in the Lean files this is <code>{name}</code>)</summary>", page)
+            self.assertLess(page.index(f"What {ph} says, in words."), page.index(f"<code>{name}</code>"))
             self.assertIn(f"What {ph} says, in words.", page)                             # the translator's words, as they came
         self.assertIn("> For every $n$, the base is positive (main.tex:12).\n> A second line.", page)
         self.assertIn("> The other sentence.", page)
         lean = p.read("sources/p/back-translation/LEAN.md")
         first = re.search(r"(?ms)^-- \S+\n(.*?)\n\n", lean).group(1)
-        self.assertIn("<details><summary>The Lean text</summary>\n\n````lean\n" + first + "\n````", page)
+        self.assertIn("</summary>\n\n````lean\n" + first + "\n````", page)
         for under in re.findall(r"(?m)^\| `(\w+)` \| `[\w.]+` \| under a main statement \|$", names):
             self.assertIn(f"#### `{under}`", page)
             self.assertIn(f"What {under} says, in words.", page)
@@ -4413,22 +4599,72 @@ class Translated(GateTest):
         answer = p.read("sources/p/back-translation/OUTPUT.md")
         p.write("sources/p/back-translation/OUTPUT.md", answer + f"## {items[0]}\n\n   \n")          # a heading with nothing under it
         only(self, p, f"no section for {items[0]})")
-        p.write("sources/p/back-translation/OUTPUT.md", answer + f"## {items[0]}\n\nWhat it says.\n\n### `{items[1]}`: again\n\nTwice.\n")
+        p.write("sources/p/back-translation/OUTPUT.md", answer + f"## {items[0]}\n\nWhat it says.\n\n### `{items[1]}`:\n\nTwice.\n")
         out = only(self, p, f"two sections for {items[1]})")
+        # a heading that begins with a name and goes on: the start of its section, or a remark inside another?
+        p.write("sources/p/back-translation/OUTPUT.md", answer + f"## {items[0]}\n\nWhat it says.\n\n### {items[1]} in context\n\nMore.\n")
+        only(self, p, f"begins with {items[1]} and goes on")
         # the forms of heading a translator uses
-        p.write("sources/p/back-translation/OUTPUT.md", answer.replace(f"## {items[1]}\n", f"### **{items[1]}** (a definition)\n")
+        p.write("sources/p/back-translation/OUTPUT.md", answer.replace(f"## {items[1]}\n", f"### **{items[1]}**\r\n")
                 + f"# `{items[0]}`:\n\nWhat {items[0]} says, in words.\n\n#### A remark\n\nStill the same section.\n")
         only(self, p, "MAIN-STATEMENTS.md is not the page the gate writes")
         code, out = p.gate("--page")
         self.assertEqual(code, 0, out)
         self.assertIn("#### A remark\n\nStill the same section.", p.read("MAIN-STATEMENTS.md"))
 
+    def test_nothing_in_an_answer_hides_the_page(self):
+        # Found by a reviewer: a comment opened in one section and closed in a later one passed, and a Markdown
+        # viewer then showed nothing of the definitions between them; so with a code block that is never closed.
+        p = finished(self.world())
+        rel = "sources/p/back-translation/OUTPUT.md"
+        answer, items = p.read(rel), re.findall(r"(?m)^-- (\S+)$", p.read("sources/p/back-translation/TEXT.md"))
+        p.write(rel, answer.replace(f"## {items[1]}\n", f"<!--\n\n## {items[1]}\n") + "-->\n")
+        only(self, p, "it holds HTML, `<!--`, which can hide what follows it on the page")
+        p.write(rel, answer + "A note. <details><summary>more</summary>\n")
+        only(self, p, "it holds HTML, `<details>`")
+        p.write(rel, answer + "```\ncode, and no end to it\n")
+        only(self, p, f"the section for {items[-1]} opens a code block")
+        # a heading inside a code block is not a heading: that declaration then has no section
+        p.write(rel, answer.replace(f"## {items[1]}\n", f"`````markdown\n## {items[1]}\n") + "`````\n")
+        only(self, p, f"no section for {items[1]}, {items[2]}")
+        # a section of dots says nothing
+        p.write(rel, answer.replace(f"What {items[1]} says, in words.", "… ."))
+        only(self, p, f"no section for {items[1]})")
+        # mathematics and code are not HTML
+        p.write(rel, answer + "If $a<b$ and $c>d$, then $$x<y>z$$; in Lean, `a <b> c`.\n\n```lean\nexample : a <b> c\n```\n")
+        only(self, p, "MAIN-STATEMENTS.md is not the page the gate writes")
+        p.gate("--page")
+        code, out = p.gate("--status")
+        self.assertEqual((code, reasons(out)), (0, []), out)
+        # the quotations are held to the same
+        paper = p.read("sources/p/back-translation/PAPER.md")
+        p.write("sources/p/back-translation/PAPER.md", paper + "<!-- -->\n")
+        only(self, p, "PAPER.md does not quote the paper for every main statement once (it holds HTML, `<!--`")
+        p.write("sources/p/back-translation/PAPER.md", paper + f"## {CLAIMS[0]}\n\nAnother sentence.\n")
+        only(self, p, f"PAPER.md does not quote the paper for every main statement once (two sections for {CLAIMS[0]})")
+
+    def test_the_page_says_what_is_not_proved_yet(self):
+        # Found by a reviewer: the page, written before anything is proved, opened with "Lean has checked the proofs".
+        p = finished(self.world())
+        p.edit("Papers/P/Statements.lean", "theorem s_direct (p : Pt) : p.x = p.x := rfl", "theorem s_direct (p : Pt) : p.x = p.x := by sorry")
+        code, out = p.gate("--page")
+        self.assertEqual(code, 0, out)
+        page = p.read("MAIN-STATEMENTS.md")
+        self.assertIn("**1 of the 2 statements on this page are not proved yet.** Each says so.", page)
+        self.assertEqual((page.count("**Not proved yet.** The statement is fixed"), page.count("**Proved.** Lean has checked")), (1, 1))
+        self.assertNotIn("Every statement on this page is proved", page)
+        md = (p.run(sys.executable, "tools/progress.py"), p.read("PROGRESS.md"))[1]
+        p.edit("Papers/P/Statements.lean", "theorem s_direct (p : Pt) : p.x = p.x := by sorry", "theorem s_direct (p : Pt) : p.x = p.x := rfl")
+        only(self, p, "MAIN-STATEMENTS.md is not the page the gate writes")              # proved since: the page says not yet
+        p.run(sys.executable, "tools/progress.py")                                       # the progress run brings it up to date
+        self.assertIn("Every statement on this page is proved.", p.read("MAIN-STATEMENTS.md"))
+
     def test_the_papers_sentence_is_quoted_for_every_main_statement(self):
         p = finished(self.world())
         p.write("sources/p/back-translation/PAPER.md", f"## `{CLAIMS[0]}`\n\nIts sentence.\n\n## `{CLAIMS[1]}`\n\n")
-        out = only(self, p, f"PAPER.md does not quote the paper for {CLAIMS[1]}:")
+        out = only(self, p, f"PAPER.md does not quote the paper for every main statement once (nothing for {CLAIMS[1]})")
         p.path("sources/p/back-translation/PAPER.md").unlink()
-        only(self, p, f"PAPER.md does not quote the paper for {CLAIMS[0]}, {CLAIMS[1]}:")
+        only(self, p, f"PAPER.md does not quote the paper for every main statement once (nothing for {CLAIMS[0]}, {CLAIMS[1]})")
 
     def test_a_definition_changed_after_the_translation(self):
         p = finished(self.world())
@@ -4452,6 +4688,26 @@ class Translated(GateTest):
         self.assertEqual((code, reasons(out)), (0, []), out)
         self.assertIn(version, p.read("MAIN-STATEMENTS.md"))
 
+    def test_the_gate_says_whether_the_page_is_new_to_its_reader(self):
+        # Found in a test run: "tell them it is there" was printed at every writing, and nothing said that the
+        # statements on the page were no longer the ones the mathematician had been told to read.
+        p = self.world()
+        translated(p, CLAIMS[:2], page=False)
+        code, out = p.gate("--page")
+        self.assertEqual(code, 0, out)
+        self.assertIn("It is the first page with statements on it: tell the mathematician that it is there", out)
+        code, out = p.gate("--page")
+        self.assertIn("It shows the same statements as the page before: there is nothing new to tell", out)
+        p.edit("Papers/P/Defs.lean", "def base (n : Nat) : Nat := n + 1", "def base (n : Nat) : Nat := 1 + n")
+        p.review(["P.d_claim"])
+        self.assertEqual(p.gate("p", "--refreeze", "P.d_claim")[0], 0)
+        p.run(sys.executable, "tools/progress.py")                                      # the page now says nothing
+        self.assertIn("**Nothing to read here at present.**", p.read("MAIN-STATEMENTS.md"))
+        translated(p, CLAIMS[:2], page=False)
+        code, out = p.gate("--page")
+        self.assertEqual(code, 0, out)
+        self.assertIn("The statements on it are not those of the page before: tell the mathematician that the page is new", out)
+
     def test_a_text_that_reads_differently_needs_a_new_answer(self):
         # The name of a bound variable is no part of a fingerprint, but it is part of what the translator read.
         p = finished(self.world())
@@ -4469,11 +4725,34 @@ class Translated(GateTest):
         only(self, p, "OUTPUT.md, the translator's answer to the present TEXT.md, is not on file")
 
     def test_the_text_on_file_is_never_edited(self):
-        for name in ("TEXT.md", "LEAN.md", "NAMES.md"):
+        # The two texts are tied to the version line by a hash, which every run compares: one that was changed
+        # is not the text of that version. What stands around them is compared by the final check.
+        for name, old, new, why in (
+                ("TEXT.md", "Nat", "Int", "does not hold the main statements as they are now"),
+                ("LEAN.md", "Nat", "Int", "does not hold the main statements as they are now"),
+                ("TEXT.md", "This is Lean 4 with the Mathlib library.", "This is Lean 4.", "TEXT.md is not what the gate writes for the present statements"),
+                ("NAMES.md", "a main statement", "a main  statement", "NAMES.md is not what the gate writes for the present statements")):
             p = finished(self.world())
             rel = f"sources/p/back-translation/{name}"
-            p.path(rel).write_text(p.read(rel).replace("Nat", "Int", 1) if "Nat" in p.read(rel) else p.read(rel) + "x\n")
-            out = only(self, p, f"{rel} is not what the gate writes for the present statements")
+            self.assertIn(old, p.read(rel))
+            p.path(rel).write_text(p.read(rel).replace(old, new, 1))
+            only(self, p, why)
+            if old == "Nat":                                                             # the everyday run sees it too,
+                p.run(sys.executable, "tools/progress.py")                               # and takes the translation off the page
+                self.assertIn("**Nothing to read here at present.**", p.read("MAIN-STATEMENTS.md"))
+
+    def test_the_table_of_names_is_read_whole_or_not_at_all(self):
+        # NAMES.md decides which statements are on the page. Found by a reviewer: a row of it that could not be
+        # read dropped a main statement from the page without a word. Every run notices a table that is short
+        # of a main statement, and one that cannot be read as the gate wrote it.
+        for change in (lambda text: text.rstrip("\n").rsplit("\n", 1)[0] + "\n", lambda text: text + "\n| a stray | row |\n"):
+            p = finished(self.world())
+            rel = "sources/p/back-translation/NAMES.md"
+            self.assertRegex(p.read(rel).rstrip("\n").rsplit("\n", 1)[1], r"^\| `Thm\d+` \| `P\.")       # (its last line: a main statement)
+            p.path(rel).write_text(change(p.read(rel)))
+            p.run(sys.executable, "tools/progress.py")
+            self.assertIn("**Nothing to read here at present.**", p.read("MAIN-STATEMENTS.md"))
+            self.assertIn("does not hold the main statements as they are now", p.read("PROGRESS.md"))
 
     def test_a_main_statement_taken_out_of_the_claims(self):
         p = finished(self.world())
@@ -4719,11 +4998,49 @@ class Page(GateTest):
             self.assertIn("MAIN-STATEMENTS.md, in this folder, has your main definitions and theorems", text)
             self.assertIn("It is up to date (paper p: 2 of its 8 statements)", text)
 
+    def test_what_is_being_done_now_is_on_the_page(self):
+        # Found in a test run: during an hour of reviews the page did not say what was running.
+        p = self.world()
+        p.write("sources/p/NOTES.md", "# Notes\n\n## Handoff\n\nPace: default\nNow: review round 2 of at most 3, the coverage pass is running.\n")
+        for text in self.page(p):
+            self.assertIn("Paper p. Now, as the agent last wrote it: review round 2 of at most 3, the coverage pass is running. Pace: default.", text)
+
+    def test_how_to_set_a_limit_is_on_the_page_from_the_start(self):
+        p = self.world()                                                # no notes, no handoff yet
+        for text in self.page(p):
+            self.assertEqual(text.count("To change the pace, the scope or how long a session runs, say so to the agent"), 1)
+
     def test_a_stopping_time_that_has_passed(self):
         p = self.world()
         p.write("sources/p/NOTES.md", "# Notes\n\nStop at: 2020-01-01 09:00\n")
         for text in self.page(p):
             self.assertIn("Asked to stop at: 2020-01-01 09:00 (that time has passed).", text)
+
+    def test_the_pace_and_the_stopping_time_are_those_of_the_handoff(self):
+        # Found by a reviewer: the first line of that form anywhere in NOTES.md was taken, also one in the record
+        # of an earlier day.
+        p = self.world()
+        p.write("sources/p/NOTES.md", "# Notes\n\n## Day 1\n\nStop at: 2020-01-01 09:00\nPace: go faster\n\n"
+                                      "## Handoff\n\nPace: go slower\n\n### In progress\n\nForecast: ten more hours\n\n## Corrections\n\nStop at: 2021-01-01 09:00\n")
+        for text in self.page(p):
+            self.assertIn("go slower", text)
+            self.assertIn("ten more hours", text)
+            self.assertNotIn("go faster", text)
+            self.assertNotIn("Asked to stop at", text)
+
+    def test_only_the_example_is_no_page_to_read(self):
+        p = self.world()
+        shutil.move(str(p.path("sources/p")), str(p.path("sources/example")))
+        p.write("MAIN-STATEMENTS.md", "something\n")
+        md, _ = self.page(p)
+        self.assertNotIn("It is up to date", md)
+        # found in a test run: the example's bars read as the mathematician's paper, and its one proved lemma
+        # was counted in the day's results ever after
+        self.assertIn("the template's own example of two lemmas, shown until the results of your paper are listed. It is not your paper.", md)
+        self.assertTrue(p.read(".check/activity.log").splitlines()[-1].endswith(" 0 0"))
+        code, out = p.gate("--page")
+        self.assertEqual(code, 1, out)
+        self.assertIn("there is no paper yet whose statements could be put on the page", out)
 
     def test_a_result_that_stopped_counting_for_a_while_is_counted_once(self):
         p = self.world()
@@ -4745,6 +5062,14 @@ class SmallComputer(GateTest):
     def test_one_at_a_time_under_twelve_gb(self):
         m = self.world().module()
         self.assertGreater(m.memory_gb(), 0.5)                              # (this computer's, as the system reports it)
+        def fails(error):
+            def ask(*_):
+                raise error
+            return ask
+        absent = fails(ValueError("unrecognized configuration name"))       # where the first way to ask is not there,
+        self.assertEqual(m.memory_gb(sysconf=absent, sysctl=lambda: "8589934592\n"), 8.0)       # the second is used;
+        for second in (lambda: "", fails(OSError("no such program"))):     # where neither is, it is not known: never an error
+            self.assertIsNone(m.memory_gb(sysconf=absent, sysctl=second))
         m.memory_gb = lambda: 7.6
         self.assertEqual((m.side_by_side(4), m.child_env({}).get("LEAN_NUM_THREADS")), (1, "1"))
         self.assertEqual(m.child_env({"LEAN_NUM_THREADS": "3"})["LEAN_NUM_THREADS"], "3")   # (the user's own choice is kept)

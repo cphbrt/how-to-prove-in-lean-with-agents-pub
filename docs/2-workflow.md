@@ -44,8 +44,8 @@ Read these at the start of every session. Keep them current; a later session kno
 | `sources/<id>/BLUEPRINT.md` | The layers of background theory the paper stands on, each item marked as in Mathlib, in an outside library, built here, or missing |
 | `sources/<id>/claims.txt` | The Lean names of the paper's results (what the gate checks) |
 | `sources/<id>/claims.lock.json` | Fingerprints of frozen statements and of the definitions under them (written only by the gate when it freezes) |
-| `sources/<id>/NOTES.md` | Reading decisions, corrections to the paper (under a heading "Corrections", one sub-heading each), and a "Handoff" section that begins with the lines `Pace:`, `Forecast:` and, if asked for, `Stop at:` (`docs/6-pacing.md`), then what you were doing, what is stuck and why |
-| `sources/<id>/REVIEW.md`, `FINAL-REVIEW*.md` | The independent reviews of each statement against the paper; the gate freezes a statement only if `REVIEW.md` has its row |
+| `sources/<id>/NOTES.md` | Reading decisions, corrections to the paper (under a heading "Corrections", one sub-heading each), and a "Handoff" section that begins with the lines `Pace:`, `Now:`, `Forecast:` and, if asked for, `Stop at:` (`docs/6-pacing.md`), then what you were doing, what is stuck and why |
+| `sources/<id>/REVIEW.md`, `FINAL-REVIEW*.md`, `COVERAGE*.md`, `CONFIRMATION*.md` | The independent reviews of each statement against the paper, and the reports of the finishing rounds (`docs/9-finishing.md`); the gate freezes a statement only if `REVIEW.md` has its row |
 | `sources/<id>/reviews/` | Each reviewer's answer as it came, with its brief (`docs/3-statements.md`) |
 | `sources/<id>/main.txt` | The Lean names of the main statements, the ones translated back for the mathematician (`docs/9-finishing.md`) |
 | `sources/<id>/back-translation/` | `TEXT.md`, `LEAN.md`, `NAMES.md` (written only by `tools/check.py <id> --translate`, never edited); `OUTPUT.md`, the translator's answer as it came; `PAPER.md`, the paper's own sentence for each main statement, quoted by you. From these `tools/check.py --page` writes `MAIN-STATEMENTS.md` |
@@ -289,7 +289,7 @@ When you do stop:
 1. Make the project build. Anything half-done goes back to a `sorry` with a comment on what was tried.
 2. Run the gate. Update `RESULTS.md` and `BLUEPRINT.md`.
 3. Rewrite the Handoff section of `NOTES.md`: what was done, what is in progress, what is stuck and why, what to
-   take next.
+   take next. Its line `Now:` says that nothing is running and why (`Now: nothing; stopped at 18:00 as asked`).
 4. Commit (and push, if the mathematician asked for a private backup and the privacy check passes).
 5. `python3 tools/progress.py`. The progress page is the report; if the mathematician is there, tell them in two
    lines where things stand and that "continue" in this folder picks the work up again.
@@ -308,8 +308,8 @@ Every few sessions, and before calling a paper done:
 
 When the gate shows every claim `PROVED`, the paper is not yet done, and what remains is a real phase of the
 work: in the first full run of this method the number of claims grew about five-fold between "all proved" and
-"done". Read `docs/9-finishing.md` and follow it: review rounds until one finds nothing (three at most, unless
-the mathematician says otherwise), a coverage pass over every sentence of the paper, skeptical referees, every
+"done". Read `docs/9-finishing.md` and follow it: review rounds until one finds nothing wrong with a statement
+(three at most, unless the mathematician says otherwise), a coverage pass over every sentence of the paper, skeptical referees, every
 finding adjudicated, second proofs along the paper's lines, the headline theorem as one statement, the main
 statements translated back again as they finally stand, and the pages the mathematician reads.
 

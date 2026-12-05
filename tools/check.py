@@ -92,8 +92,8 @@ finished yet:`, one line per reason, then the problems, and exits 1:
     (RESULTS, below);
   - every claim in claims.txt is PROVED or DEFINED, and every claim is named by some row of RESULTS.md that counts;
   - REVIEW.md can be read and has the review row of every frozen statement;
-  - FINAL-REVIEW.md and a report under second-opinion/ are on file for each paper, and the pages for the
-    mathematician are written (a file with nothing in it does not count);
+  - FINAL-REVIEW.md, COVERAGE.md, CONFIRMATION.md and a report under second-opinion/ are on file for each
+    paper, and the pages for the mathematician are written (a file with nothing in it does not count);
   - for each paper, the main statements are named, written out by the gate and translated back, every
     declaration in a section of its own, and MAIN-STATEMENTS.md is the page the gate writes from that (THE MAIN
     STATEMENTS, below);
@@ -107,10 +107,11 @@ finished yet:`, one line per reason, then the problems, and exits 1:
   - nothing compiled from the project rests on `sorry`, the build warns of none, and the words `sorry` and
     `admit` are nowhere in the code of Library/ and Papers/.
 
-What `--status` prints when all of this holds says three more things, none of which stops it. A paper with rows
+What `--status` prints when all of this holds says more, none of which stops it. Its last line says that this is
+all a program can check, and what is left to the lead before the mathematician is told. A paper with rows
 `out of scope:` is never called plainly finished: the first line reads `Finished, for the part the mathematician
-asked for (PARTIAL SCOPE)` and names what was left out. A line per paper says how many of its statements were
-translated back for the mathematician's own check (MAIN-STATEMENTS.md names the others). And the last line says whether the gate's own files
+asked for (PARTIAL SCOPE)` and names what was left out. A line per paper says how many of its statements MAIN-STATEMENTS.md shows, translated back for the mathematician's
+own check (the page names the others). And the last line says whether the gate's own files
 (tools/, lean-toolchain) are still those of the template the folder was copied from: the copy is made by one
 commit that moves LICENSE to docs/TEMPLATE-LICENSE (docs/0-start.md), so the commit before it is a commit of the
 public template, and the gate compares with that. Files that differ are named after the word `NOTE`, also under
@@ -137,22 +138,28 @@ that reading to what was proved:
     tools/Text.lean, the Lean version and the Mathlib version; every run of the gate can compute it. The second
     half is a hash of the text itself. The translator's answer is saved as it came in OUTPUT.md under the same
     first line: it answers exactly this text. It has one section for each declaration of TEXT.md, under a
-    heading line that begins with the placeholder (`## Def3`).
+    heading line that is the placeholder and nothing else (`## Def3`).
   - PAPER.md, in the same folder, is the lead's: under a heading line `## <Lean name>` for each main statement,
     the paper's own sentence, quoted, with where it stands, and any remark.
-  - `--page` writes MAIN-STATEMENTS.md from those files and from nothing else: for each main statement the
-    quotation, the translator's section word for word, the placeholders of what it rests on and the Lean text
-    folded under it; then the same for every declaration underneath. The placeholders stay: the mathematician
-    judges `Def3` by its definition, as the translator had to. The page also says how many of the paper's
-    statements are on it and names the others, and names the results left out of a narrowed paper. Nobody
-    writes or edits this page by hand.
+  - Both go on the page as they are, so neither may hold what would keep a reader from seeing the rest of the
+    page: no HTML (a comment or a `<details>` hides what follows it), and no code block left open. A section
+    with no word in it counts as missing.
+  - `--page` writes MAIN-STATEMENTS.md from those files and from nothing else: for each main statement whether
+    it is proved yet, the quotation, the translator's section word for word, the placeholders of what it rests
+    on and the Lean text folded under it (with its real name, which the reader therefore meets after the
+    translation and not before); then the same for every declaration underneath. The placeholders stay: the
+    mathematician judges `Def3` by its definition, as the translator had to. The page also says how many of
+    the paper's statements are on it and names the others, names the results left out of a narrowed paper,
+    and names the items of the paper that RESULTS.md records as `no claim:` or `cited background:`, which are
+    not in Lean at all. Nobody writes or edits this page by hand.
   - `--status` and the progress page report, as reasons not to be finished: no main.txt; a name in it that is
     not a reviewed, frozen claim; files that are missing or carry another version (a statement or a definition
     changed after the translation: translate again); an OUTPUT.md that is missing, answers another version, or
-    lacks the section of a declaration; a PAPER.md without the quotation for a main statement; a
-    MAIN-STATEMENTS.md that is not, byte for byte, what `--page` writes now (looked at last, when nothing else
-    is left: the page follows from the other files). `--status` also has Lean write the
-    three files again and compares them with what is on disk: they are never edited.
+    lacks the section of a declaration or has two for one; a PAPER.md without the quotation for a main
+    statement; HTML or an open code block in either; a MAIN-STATEMENTS.md that is not, byte for byte, what
+    `--page` writes now (looked at last, when nothing else is left: the page follows from the other files).
+    Every run also checks the two texts against the hash in their first line, and `--status` has Lean write
+    the three files again and compares them with what is on disk: they are never edited.
 What the gate cannot check is that the translator was really given TEXT.md and nothing else, and that OUTPUT.md
 is its answer unedited. Those rest on the lead following docs/9-finishing.md. Everything else on the page is
 put there by the gate, and the Lean text is on the page so that anyone can look at it.
@@ -632,11 +639,19 @@ def packages():
     return found
 
 SMALL_GB = 12
-def memory_gb():
-    """The memory this computer has, in GB, as the operating system reports it; None if it does not say."""
+def memory_gb(sysconf=None, sysctl=None):
+    """The memory this computer has, in GB, as the operating system reports it; None if it does not say. (The
+    two ways of asking can be given, so that the tests can stand in for another system.)"""
     try:
-        return os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") / 2 ** 30
+        sysconf = sysconf or os.sysconf
+        return sysconf("SC_PHYS_PAGES") * sysconf("SC_PAGE_SIZE") / 2 ** 30
     except (AttributeError, ValueError, OSError):
+        pass
+    try:                                            # (macOS, where the first way is not always there)
+        sysctl = sysctl or (lambda: subprocess.run(["sysctl", "-n", "hw.memsize"], stdout=subprocess.PIPE,
+                                                   stderr=subprocess.DEVNULL).stdout.decode())
+        return int(sysctl().strip()) / 2 ** 30
+    except (OSError, ValueError):
         return None
 
 def side_by_side(most):
@@ -811,20 +826,27 @@ Names of the form `Def3`, `Thm9`, `Structure5`, `Structure5.field2`, `Class2`, `
 `Const8` and `a1`, `a2`, … stand for names that are withheld; every other name is Lean's or Mathlib's own.
 
 What Lean does not print, and how to read the text all the same:
-- Implicit arguments. Where one is filled by a declaration of this text that the text does not otherwise
-  show, a line under the declaration says so. `@f x y` is `f x y` with every argument written out.
-- Instance arguments. An operation such as `dist x y` uses the instance that Lean's instance resolution finds
-  at that place: the most recently bound variable of that class that is in scope, whether bound as
-  `[MetricSpace X]` or as `(m : MetricSpace X)`, and otherwise the library's instance for the type. Wherever
-  a term uses any other instance, the instance is written out in full, with `@`. Where the instance found is
-  a declaration of this text, a line under the declaration names it. (Which instance of `Decidable` an `if`
-  uses is never shown: it does not change the value.)
-- Universe levels, except where a line under the declaration gives one.
+- Implicit arguments (those a definition binds in braces, `{C : ℝ}`). One is left out only where it can be
+  read off the types of the arguments that are printed. Where it cannot, the text shows it: `@f c x` is `f x`
+  with every argument written out, in the order in which the definition binds them, and `(∅ : Set ℕ)` is a
+  term printed with its type. Where an argument that is left out is a declaration of this text that the text
+  does not otherwise show, a line under the declaration says so.
+- Instance arguments. An operation printed without `@`, such as `dist x y`, uses the only instance there can
+  be at that place: the one variable in scope that provides it, whether bound as `[MetricSpace X]` or as
+  `(m : MetricSpace X)`, or, where no variable does, the library's instance for the type. Wherever there is a
+  choice (two variables that both provide a metric, a variable and the library), and wherever a term uses
+  anything else, the instance is written out in full, with `@`. Where the instance is a declaration of this
+  text, a line under the declaration names it. (Which instance of `Decidable` an `if` uses is never shown: it
+  does not change the value.)
+- Universe levels, except where no argument shows them: `Def3.{0}` is `Def3` at universe level 0, the levels
+  in the order of the parameters in its heading, `def Def3.{u, v}`.
 - Proofs. `⋯` stands for a proof, and the statement it proves is written beside it.
 
-Precedence, where it is easy to misread: `∑ i, f i + c` is `(∑ i, f i) + c` (`∑` and `∏` bind more tightly
-than `+` and less tightly than `*`), while an integral `∫ x, f x + c` takes in everything up to the next
-relation sign. Lean has printed parentheses wherever the other reading is the one meant.
+Precedence, where it is easy to misread. `∑`, `∏`, `∑'` and `∏'` bind more tightly than `+` and less tightly
+than `*`: `∑ i, f i + c` is `(∑ i, f i) + c`, and `∑ i, f i * c` is `∑ i, (f i * c)`. The other binders of
+this kind (`∫`, `∫⁻`, `⨆`, `⨅`, `⋃`, `⋂`) take in everything up to the next relation sign (`=`, `≤`, `∈`,
+`⊆`): `∫ x, f x + c` is `∫ x, (f x + c)`. `∀`, `∃` and `fun` take in everything to their right. Lean has
+printed parentheses wherever the other reading is the one meant.
 
 A line that begins with `--` under a declaration says something the printed text does not show. The
 declarations come lowest first: each uses only Mathlib and the ones above it (types that are defined together
@@ -914,21 +936,30 @@ def fenced(text):
     m = re.search(r"(?ms)^````lean\n(.*?)^````[ \t]*$", text)
     return m.group(1) if m else ""
 
+def text_hash(anon, real):
+    """The second half of a text version: a short hash of the two texts as they stand in TEXT.md and LEAN.md."""
+    return hashlib.sha256((anon + "\0" + real).encode("utf-8")).hexdigest()[:8]
+
 def translation(F, names):
     """What `--translate` writes into sources/<paper>/back-translation/: (text version, {file name: contents})."""
     anon, real, rows, below = written_out(F, names)
-    version = text_version(F, names) + "-" + hashlib.sha256((anon + "\0" + real).encode("utf-8")).hexdigest()[:8]
-    head = f"Text version: {version}\n\n"
+    part = [n for n in names if any(kind == "part" and token == F.claims[n]["name"] for _, kind, token, _ in rows)]
+    if part:
+        sys.exit(f"{part[0]} is a part of another declaration (a field of a structure, a constructor): it is shown where "
+                 "that declaration is written out. Name the structure or the type in main.txt instead.")
     fence = lambda body: "````lean\n" + body.rstrip("\n") + "\n````\n"
+    version = text_version(F, names) + "-" + text_hash(fenced(fence(anon)), fenced(fence(real)))
+    head = f"Text version: {version}\n\n"
     main = {F.claims[n]["name"]: n for n in names}
     what = lambda kind, token: ("a part of the declaration it is named after" if kind == "part" else
                                 "a main statement" if token in main else "under a main statement")
+    bar = lambda name: name.replace("|", "\\|")      # (a name between «» may hold a bar: written `\|` in a table)
     table = ("| Placeholder | Name in Lean | What it is |\n|---|---|---|\n"
-             + "".join(f"| `{ph}` | `{name}` | {what(kind, token)} |\n" for ph, kind, token, name in rows))
+             + "".join(f"| `{ph}` | `{bar(name)}` | {what(kind, token)} |\n" for ph, kind, token, name in rows))
     written = [ph for ph, _ in items_of(anon)]              # the declarations that are written out, lowest first
     of = {token: ph for ph, kind, token, name in rows}
     rests = ("| Main statement | Lean name | Rests on |\n|---|---|---|\n"
-             + "".join("| `{}` | `{}` | {} |\n".format(of[F.claims[n]["name"]], n, ", ".join(
+             + "".join("| `{}` | `{}` | {} |\n".format(of[F.claims[n]["name"]], bar(n), ", ".join(
                  f"`{ph}`" for ph in written if ph != of[F.claims[n]["name"]] and ph in {of.get(t) for t in below[n]})
                  or "nothing of this project") for n in names))
     return version, {"TEXT.md": head + LEGEND + "\n\n" + fence(anon),
@@ -952,25 +983,57 @@ def translatable(P_names, status_of, lock, F, rows, names):
                        "review is translated back")
     return why
 
-HEADING = re.compile(r"^#{1,6}[ \t]+(\S.*)$")
+HEADING = re.compile(r"^#{1,6}[ \t]+(\S.*?)[ \t]*#*[ \t]*$")
+FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 def sections(text, keys):
-    """The sections of a Markdown file that are headed by one of `keys`: ({key: body}, keys that head two
-    sections). A section starts at a heading line (`#` to `######`) whose first word is the key, plain or
-    between backticks or bold marks, and runs to the next such heading; any other heading is part of the body."""
-    found, twice, at = {}, [], None
-    for line in text.split("\n"):
-        m = HEADING.match(line)
-        word = m and re.split(r"[ \t]", m.group(1), maxsplit=1)[0]
-        key = m and next((w for w in (word, word.strip("`"), word.strip("`*").rstrip(":.,;—–-").strip("`*"),
-                                       word.strip("`*_").rstrip(":.,;—–-")) if w in keys), None)
-        if key:
-            at = key
-            if key in found:
-                twice.append(key)
-            found.setdefault(key, [])
-        elif at is not None:
+    """The sections of a Markdown file that are headed by one of `keys`: ({key: body}, what is wrong with the
+    file, as a list of sentences). A section starts at a heading line (`#` to `######`) whose text is the key
+    and nothing else, plain or between backticks or bold marks, with or without a colon or full stop after it,
+    and runs to the next such heading. Other headings are part of the body, with one exception: a heading that
+    begins with a key and goes on is reported, because it cannot be told whether it starts that key's section.
+    Lines inside a fenced code block are never headings, and a fence must be closed in the section it is
+    opened in: an open one would turn everything after it on the page into code. A key that heads two sections
+    is reported."""
+    found, wrong, at, fence = {}, [], None, None
+    bare = lambda w: w.strip().strip("`*").rstrip(":.").strip().strip("`*")
+    for line in text.splitlines():
+        m = FENCE.match(line)
+        if fence:
+            if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence) and not line.strip().strip(fence[0]):
+                fence = None
+        elif m:
+            fence = m.group(1)
+        else:
+            h = HEADING.match(line)
+            key = h and bare(h.group(1))
+            if h and key in keys:
+                at = key
+                if key in found:
+                    wrong.append(f"two sections for {key}")
+                found.setdefault(key, [])
+                continue
+            first = h and bare(re.split(r"[ \t(:,;—–]", h.group(1).strip("`* "), maxsplit=1)[0])
+            if h and first in keys:
+                wrong.append(f"the heading `{line.strip()}` begins with {first} and goes on: a section is headed by "
+                             f"the name and nothing else (`## {first}`)")
+        if at is not None:
             found[at].append(line)
-    return {k: "\n".join(v).strip("\n") for k, v in found.items()}, twice
+    if fence and at is not None:        # (no heading is read inside a code block, so it was opened in the last section)
+        wrong.append(f"the section for {at} opens a code block (a line of {fence[0] * 3}) and does not close it")
+    return {k: "\n".join(v).strip("\n") for k, v in found.items()}, wrong
+
+NOT_HTML = re.compile(r"(?ms)^ {0,3}(`{3,}|~{3,}).*?^ {0,3}\1[`~]*[ \t]*$|`+[^`\n]*`+|\$\$.*?\$\$|\$[^$\n]*\$")
+def hides(text):
+    """What in a text that is put on the mathematician's page could keep a reader from seeing part of the page:
+    HTML. A comment (`<!--`) swallows what follows it, a `<details>` folds it away, and a Markdown viewer obeys
+    both. Mathematics between `$` and code between backticks are not HTML and are not looked at. Returns the
+    offending piece, or None."""
+    m = re.search(r"<!--|</?[A-Za-z][A-Za-z0-9-]*(?=[\s/>])[^<>]*>|<[!?][A-Za-z]", NOT_HTML.sub(" ", text))
+    return m.group(0)[:30] if m else None
+
+def says_nothing(body):
+    """Whether a section says nothing: no letter or digit in it."""
+    return not re.search(r"\w", body)
 
 def on_file(P):
     """The translation of paper `P` as it is on file, for the page: None if the three files the gate writes are
@@ -984,10 +1047,15 @@ def on_file(P):
     m = re.fullmatch(r"Text version: (" + VERSION + ")", heads.pop()) if len(heads) == 1 else None
     if not m:
         return None
+    if m.group(1).split("-")[1] != text_hash(fenced(have["TEXT.md"]), fenced(have["LEAN.md"])):
+        return None                                 # (one of the two texts is not the text of this version)
     anon, real = items_of(fenced(have["TEXT.md"])), items_of(fenced(have["LEAN.md"]))
-    cell = lambda c: c.strip().strip("`")
+    cell = lambda c: c.strip().strip("`").replace("\\|", "|")
     name, main = {}, []
-    for t in tables(have["NAMES.md"])[0]:
+    listed, unread = tables(have["NAMES.md"])
+    if unread or len(anon) != len(real):
+        return None
+    for t in listed:
         heads = [column(c) for c in t.head]
         for _, raw in t.rows:
             if heads[:1] == ["placeholder"] and len(raw) >= 2:
@@ -995,6 +1063,8 @@ def on_file(P):
             elif heads[:1] == ["main statement"] and len(raw) >= 3:
                 main.append((cell(raw[0]), cell(raw[1]), re.findall(r"`([^`]+)`", raw[2])))
     read = lambda f: (d / f).read_text(errors="replace") if (d / f).is_file() else ""
+    if any(ph not in name for ph, _ in anon) or any(ph not in dict(anon) for ph, _, _ in main):
+        return None
     return types.SimpleNamespace(version=m.group(1), have=have, items=[ph for ph, _ in anon], anon=dict(anon),
                                  real={ph: text for (ph, _), (_, text) in zip(anon, real)}, name=name, main=main,
                                  answer=read("OUTPUT.md"), paper=read("PAPER.md"))
@@ -1013,7 +1083,7 @@ def untranslated(P, F, lock, thorough):
     if bad:
         return [f"paper {P.id}: sources/{P.id}/main.txt: {bad[0]}" + (f" (and {len(bad) - 1} more)" if len(bad) > 1 else "")]
     T = on_file(P)
-    if T is None or not T.version.startswith(text_version(F, names) + "-"):
+    if T is None or not T.version.startswith(text_version(F, names) + "-") or [n for _, n, _ in T.main] != names:
         return [f"paper {P.id}: {where}/ does not hold the main statements as they are now: {redo}"]
     if thorough:
         fresh = translation(F, names)[1]
@@ -1026,49 +1096,64 @@ def untranslated(P, F, lock, thorough):
     if not lines or lines[0] != f"Text version: {T.version}":
         return [f"paper {P.id}: {where}/OUTPUT.md, the translator's answer to the present TEXT.md, is not on file: it is "
                 f"the answer as it came, under a first line `Text version: {T.version}`"]
-    found, twice = sections(T.answer, set(T.items))
-    absent = [ph for ph in T.items if not found.get(ph, "").strip()]
-    if absent or twice:
-        why.append(f"paper {P.id}: {where}/OUTPUT.md does not translate every declaration of TEXT.md once ("
+    found, wrong = sections(T.answer, set(T.items))
+    absent = [ph for ph in T.items if says_nothing(found.get(ph, ""))]
+    hidden = hides(T.answer)
+    if absent or wrong or hidden:
+        why.append(f"paper {P.id}: {where}/OUTPUT.md does not translate every declaration of TEXT.md once, in a form "
+                   "that can be put on the page ("
                    + (f"no section for {', '.join(absent[:6])}{' …' if len(absent) > 6 else ''}" if absent else
-                      f"two sections for {', '.join(twice[:6])}")
-                   + "): each has a section of its own, under a heading line of the form `## Def3`. Ask the "
-                   "translator for the answer in that form; never write or complete a section yourself")
-    quoted, _ = sections(T.paper, {n for _, n, _ in T.main})
-    absent = [n for _, n, _ in T.main if not quoted.get(n, "").strip()]
-    if absent:
-        why.append(f"paper {P.id}: {where}/PAPER.md does not quote the paper for {', '.join(absent[:6])}"
-                   f"{' …' if len(absent) > 6 else ''}: under a heading line `## <Lean name>` for each main statement, the "
-                   "paper's own sentence with where it stands, so that the mathematician can find it")
+                      wrong[0] if wrong else f"it holds HTML, `{hidden}`, which can hide what follows it on the page")
+                   + "): each has a section of its own, under a heading line of the form `## Def3`, with mathematics "
+                   "between `$` signs and no HTML. Ask the translator for the answer in that form; never write, "
+                   "complete or repair a section yourself")
+    quoted, wrong = sections(T.paper, {n for _, n, _ in T.main})
+    absent = [n for _, n, _ in T.main if says_nothing(quoted.get(n, ""))]
+    hidden = hides(T.paper)
+    if absent or wrong or hidden:
+        why.append(f"paper {P.id}: {where}/PAPER.md does not quote the paper for every main statement once ("
+                   + (f"nothing for {', '.join(absent[:6])}{' …' if len(absent) > 6 else ''}" if absent else
+                      wrong[0] if wrong else f"it holds HTML, `{hidden}`, which can hide what follows it on the page")
+                   + "): under a heading line `## <Lean name>` for each main statement, the paper's own sentence with "
+                   "where it stands, so that the mathematician can find it; no HTML")
     return why
 
 PAGE_INTRO = """# The main statements, as the Lean files have them
 
 *Written by the gate (`python3 tools/check.py --page`) from the files named at the end. Not edited by hand.*
 
-**For the author of the paper.** Lean has checked the proofs. No program can check whether the statements that
-were proved are the statements of your paper. This page is for that check, and it is yours to make.
+**For the author of the paper.** Lean checks proofs: under each statement below it says whether a proof of it
+has been checked yet. No program can check whether the statements themselves are the statements of your
+paper. This page is for that check, and it is yours to make.
 
 Each statement below was translated from Lean back into ordinary mathematics by an agent that had not seen your
 paper. It was given only the Lean text folded under each item, printed by Lean itself, with every name chosen
 during the formalization replaced by a neutral one such as `Def3` or `Thm9`. So a name on this page tells you
 nothing: whether `Def3` is your object is for you to judge from what its definition says. With each statement
 is your paper's own sentence, as the agent that did the formalization quoted it; your paper is the authority
-for that.
+for that. The heading of each entry is the name that agent's list of results gives it. "Mathlib" is the
+library of mathematics that Lean proofs are built on; what it defines is not repeated here.
 
 Read each pair. If a translation says something other than what you meant (a hypothesis you did not make, a
 weaker conclusion, a different object), tell the agent in your own words, for example: "the statement of
 Theorem 2 is not what I meant, because …".
 """
 
+STATE = {"PROVED": "**Proved.** Lean has checked a proof of this statement, from the standard axioms.",
+         "DEFINED": "**A definition.** There is nothing to prove; Lean has accepted it as written."}
+
 def page_text(S):
     """MAIN-STATEMENTS.md, as the gate writes it: for each paper whose translation is on file and complete, every
-    main statement with the paper's sentence (PAPER.md), the translator's words (OUTPUT.md) and the Lean
-    (LEAN.md), then the declarations they rest on. Nothing on it is the lead's wording except the quotations
-    from the paper, which are marked as such. The same function decides whether the page on file is current."""
+    main statement with whether it is proved, the paper's sentence (PAPER.md), the translator's words
+    (OUTPUT.md) and the Lean (LEAN.md), then the declarations they rest on. Nothing on it is the lead's wording
+    except the quotations from the paper, which are marked as such, and the names of the results as RESULTS.md
+    has them. The same function decides whether the page on file is current."""
     out = [PAGE_INTRO]
     quote = lambda text: "\n".join(("> " + l).rstrip() for l in text.split("\n"))
-    lean = lambda text: "<details><summary>The Lean text</summary>\n\n````lean\n" + text + "\n````\n\n</details>\n"
+    plain = lambda text: text.replace("<", "&lt;")      # (a result's name is text: no HTML comes from RESULTS.md)
+    lean = lambda name, text: (f"<details><summary>The Lean text (in the Lean files this is <code>{plain(name)}</code>)"
+                               f"</summary>\n\n````lean\n{text}\n````\n\n</details>\n")
+    several = lambda items: ", ".join(items[:40]) + (" …" if len(items) > 40 else "")
     for P in S.papers:
         if P.id == "example" and len(S.papers) > 1:
             continue
@@ -1082,36 +1167,49 @@ def page_text(S):
         label = {}
         for r in P.rows:
             for n in r["names"]:
-                label.setdefault(n, r["label"])
+                label.setdefault(n, plain(r["label"]))
         shown = {n for _, n, _ in T.main}
         others = [f"{label[n]} (`{n}`)" if n in label else f"`{n}`" for n in P.names if n not in shown]
-        out.append(f"Text version: {T.version}\n")
+        open_ = [n for _, n, _ in T.main if P.status[n][0] not in STATE]
+        out.append(f"Text version: {T.version} (this number names the exact Lean text that was translated; it changes "
+                   "whenever a statement on this page does)\n")
         out.append(f"{len(T.main)} of the {len(P.names)} statements that are written in Lean for this paper are on this "
                    "page, each with every definition it rests on."
-                   + (" Not on this page: " + ", ".join(others[:40]) + (" …" if len(others) > 40 else "") + "." if others else "")
-                   + "\n")
+                   + (f" The other {len(others)} are named at the end of this section." if others else "") + "\n")
+        out.append((f"**{len(open_)} of the {len(T.main)} statements on this page are not proved yet.** Each says so. "
+                    "What can be judged now is whether they are the right statements."
+                    if open_ else "Every statement on this page is proved.") + "\n")
         if P.scoped:
             out.append(f"**Part of the paper only.** At your request {len(P.scoped)} of its results were left out and are "
-                       "not proved: " + ", ".join(P.scoped[:40]) + (" …" if len(P.scoped) > 40 else "") + ".\n")
+                       "not proved: " + several([plain(l) for l in P.scoped]) + ".\n")
+        if P.exempt:
+            out.append(f"{len(P.exempt)} numbered item(s) of the paper are not written in Lean at all, because the agent "
+                       "that did the formalization recorded them as stating nothing to prove or as results quoted from "
+                       "other work: " + several([plain(l) for l in P.exempt]) + ". If one of them is a result of yours "
+                       "that needs a proof, say so.\n")
         answer, quoted = sections(T.answer, set(T.items))[0], sections(T.paper, shown)[0]
         for ph, n, rests in T.main:
-            out.append(f"### {label.get(n, n)}: `{ph}`\n")
-            out.append(f"In the Lean files this is `{n}`.\n")
+            out.append(f"### {label.get(n, 'A statement with no row in RESULTS.md')}: `{ph}`\n")
+            out.append(STATE.get(P.status[n][0], "**Not proved yet.** The statement is fixed; its proof is still to be "
+                                                 "done or is not accepted as it stands.") + "\n")
             out.append("**In your paper** (quoted, with any remark, by the agent that did the formalization):\n")
             out.append(quote(quoted[n]) + "\n")
             out.append("**What the Lean states, translated back:**\n")
             out.append(answer[ph] + "\n")
-            out.append(("It rests on " + ", ".join(f"`{r}`" for r in rests) + ", each translated on this page."
+            out.append(("It rests on " + ", ".join(f"`{r}`" for r in rests)
+                        + (", each translated on this page." if len(rests) > 1 else ", which is translated on this page.")
                         if rests else "It rests on nothing but Mathlib.") + "\n")
-            out.append(lean(T.real[ph]))
+            out.append(lean(n, T.real[ph]))
         rest = [ph for ph in T.items if ph not in {m for m, _, _ in T.main}]
         if rest:
             out.append("### The definitions these statements rest on\n")
         for ph in rest:
             out.append(f"#### `{ph}`\n")
-            out.append(f"In the Lean files this is `{T.name.get(ph, '?')}`.\n")
             out.append(answer[ph] + "\n")
-            out.append(lean(T.real[ph]))
+            out.append(lean(T.name.get(ph, "?"), T.real[ph]))
+        if others:
+            out.append("### Written in Lean for this paper and not on this page\n")
+            out.append("\n".join(f"- {o}" for o in others[:40] + (["…"] if len(others) > 40 else [])) + "\n")
         out.append(f"Put together from `sources/{P.id}/{BACK}/`: `OUTPUT.md` (the translator's answer, as it came), "
                    "`PAPER.md` (the quotations), `LEAN.md` and `NAMES.md` (written by the gate); `TEXT.md` there is "
                    "what the translator was given.\n")
@@ -1131,7 +1229,8 @@ def page_state(S, write=False):
         if not write:
             return "stale"
         f.write_text(text)
-    return "waiting" if any(P.untranslated for P in S.papers if P.id != "example") else "current"
+    papers = [P for P in S.papers if P.id != "example"]
+    return "waiting" if not papers or any(P.untranslated for P in papers) else "current"
 
 def translate(pdir, F, lock, rows, claims):
     """`--translate`: write out the main statements of a paper for the translator."""
@@ -1151,10 +1250,11 @@ def translate(pdir, F, lock, rows, claims):
         (pdir / BACK / name).write_text(text)
     where = f"sources/{pdir.name}/{BACK}"
     print(f"wrote {where}/TEXT.md, LEAN.md and NAMES.md for {len(names)} main statement(s) and the definitions under "
-          f"them.\nText version: {version}\n\nNext (docs/9-finishing.md, \"The main statements, translated back\"): give the "
-          f"contents of TEXT.md, and nothing else of this project, to a fresh translator; save its answer, as it came, "
-          f"in {where}/OUTPUT.md under a first line `Text version: {version}`; quote the paper's sentence for each main "
-          f"statement in {where}/PAPER.md; then `python3 tools/check.py --page` writes MAIN-STATEMENTS.md.")
+          f"them.\nText version: {version}\n\nNext (docs/9-finishing.md, \"The main statements, translated back\"): give "
+          f"TEXT.md, as a file in a folder of its own, and nothing else of this project, to a fresh translator that "
+          f"writes its answer into a file; copy that answer by a command to {where}/OUTPUT.md under a first line "
+          f"`Text version: {version}`; quote the paper's sentence for each main statement in {where}/PAPER.md; then "
+          "`python3 tools/check.py --page` writes MAIN-STATEMENTS.md.")
 
 def write_page():
     """`--page`: write MAIN-STATEMENTS.md from the translations on file."""
@@ -1164,12 +1264,29 @@ def write_page():
     for w in waiting:
         print(f"REFUSED      {w}")
     f = ROOT / "MAIN-STATEMENTS.md"
+    if not papers:
+        print("REFUSED      there is no paper yet whose statements could be put on the page (only the example)")
     if not f.is_file() and all(P.untranslated for P in papers):
         sys.exit(1)                                 # nothing to put on a first page yet
-    f.write_text(page_text(S))
+    # What to tell the mathematician depends on what they may have read: nothing yet, other statements, or these.
+    # The statements last shown are kept apart from the page, which says nothing while a translation is awaited.
+    versions = lambda text: re.findall(r"(?m)^Text version: (" + VERSION + ")", text)
+    kept = ROOT / ".check" / "page.shown"
+    before = (kept.read_text().split() if kept.is_file() else versions(f.read_text(errors="replace")) if f.is_file() else None)
+    text = page_text(S)
+    f.write_text(text)
+    if not papers:
+        sys.exit(1)
+    if versions(text):
+        kept.parent.mkdir(exist_ok=True)
+        kept.write_text("\n".join(versions(text)) + "\n")
+    tell = ("It is the first page with statements on it: tell the mathematician that it is there" if not before else
+            "The statements on it are not those of the page before: tell the mathematician that the page is new and "
+            "which entries changed" if before != versions(text) else
+            "It shows the same statements as the page before: there is nothing new to tell the mathematician")
     print("wrote MAIN-STATEMENTS.md" + (". It says, for the papers named above, that their statements are not translated "
-                                        "as they are now" if waiting else ", the page the mathematician reads against the "
-                                        "paper: tell them it is there (docs/9-finishing.md)") + ".")
+                                        "as they are now." if waiting else ", the page the mathematician reads against the "
+                                        f"paper. {tell} (docs/9-finishing.md)."))
     sys.exit(1 if waiting else 0)
 
 # --- problems that concern the whole project --------------------------------------------------------------------
@@ -1380,8 +1497,10 @@ def status(F, lock, name, bad, rows):
     withdrawn = unreviewed(name, fact, rows) if was and was == fact["print"] else None
     if was and was != fact["print"]:
         word = "CHANGED"
-        notes.append(f"differs from what was frozen: {difference(was, lock, fact['print'], F)}. Restore it; a "
-                     "correction gets a new name, or a new review and --refreeze (docs/3-statements.md)")
+        notes.append(f"differs from what was frozen: {difference(was, lock, fact['print'], F)}. If the change was "
+                     "not meant, restore the statement. If it was meant, it is a correction: give it a new name beside "
+                     "the old one, or keep the name, have the new statement reviewed and run --refreeze "
+                     "(docs/3-statements.md)")
     elif fact["nonstandard"]:
         word, axioms = "NONSTANDARD", [a for a in fact["nonstandard"] if a != UNSAFE]
         notes += ["uses axioms " + ", ".join(axioms)] if axioms else []
@@ -1392,7 +1511,8 @@ def status(F, lock, name, bad, rows):
     elif bad:
         word = "UNTRUSTED"; notes.append("the project has the problems listed above; remove them first")
     elif not was:
-        word = "UNFROZEN"; notes.append("its proof is complete, but the statement is not yet reviewed and frozen, so it does not count")
+        word = "UNFROZEN"; notes.append(("its proof is complete" if fact["kind"] == "thm" else "it is written out in full")
+                                        + ", but the statement is not yet reviewed and frozen, so it does not count")
     elif withdrawn:
         word = "UNREVIEWED"
     else:
@@ -1936,6 +2056,7 @@ def survey(cache=True, decls=False):
         listed, P.table = results(d)
         P.rows = [r for r in listed if not r["exempt"] and not r["scoped"]]
         P.scoped = [r["label"] for r in listed if r["scoped"]]      # left out at the mathematician's request
+        P.exempt = [r["label"] for r in listed if r["exempt"]]      # recorded as stating nothing, or as quoted
         first = {}                                  # for each claim, the first row that names it
         for r in P.rows:
             stray = [n for n in r["names"] if n not in P.status]
@@ -2075,8 +2196,13 @@ def unfinished(S):
         why += P.untranslated
         if not written(P.dir / "FINAL-REVIEW.md"):
             why.append(f"paper {P.id}: no final review on file (sources/{P.id}/FINAL-REVIEW.md)")
+        if not written(P.dir / "COVERAGE.md"):
+            why.append(f"paper {P.id}: no coverage pass on file (sources/{P.id}/COVERAGE.md)")
         if not any(written(f) for f in (P.dir / "second-opinion").rglob("*")):
             why.append(f"paper {P.id}: no skeptical-referee report on file (sources/{P.id}/second-opinion/)")
+        if not written(P.dir / "CONFIRMATION.md"):
+            why.append(f"paper {P.id}: no confirmation round on file (sources/{P.id}/CONFIRMATION.md): it comes after "
+                       "the pages for the mathematician are written, and its reviewer reads them (docs/9-finishing.md)")
         # The paper's tests live in Papers/<Name>/Sanity.lean, where <Name> is where its claims are declared
         # (Papers/<Name>/… or the single file Papers/<Name>.lean).
         for n in P.names:
@@ -2162,12 +2288,17 @@ def template_line():
                 "checked again with the template's own tools before it is relied on (HOW-TO-VERIFY.md).", True)
     return f"The gate's own files (tools/, lean-toolchain) are those of the template at commit {commit[:12]}.", False
 
+NOT_CHECKED = ("That is all a program can check. Before you tell the mathematician, go through the rest of the list "
+               "under \"Done\" in docs/9-finishing.md: what the last confirmation round listed about a statement, "
+               "that every page is complete and true, and the fresh-copy check.")
+
 def finished_line(S):
     """What `--status` says when nothing is left: never plain "finished" for a paper that was narrowed."""
     papers = [P for P in S.papers if P.id != "example"]
     narrowed = [P for P in papers if P.scoped]
-    back = "; ".join(f"paper {P.id}: {len(main_names(P.dir) or [])} of {len(P.names)} statements translated back for the "
-                     "mathematician's own check" for P in papers)
+    back = "; ".join(f"paper {P.id}: MAIN-STATEMENTS.md shows {len(main_names(P.dir) or [])} of its {len(P.names)} "
+                     "statements, the ones named in main.txt, translated back for the mathematician's own check"
+                     for P in papers)
     if narrowed:
         left = "; ".join(f"paper {P.id}: {P.total} of {P.total + len(P.scoped)} results proved, {len(P.scoped)} left out "
                          f"({', '.join(P.scoped[:8])}{' …' if len(P.scoped) > 8 else ''})" for P in narrowed)
@@ -2175,7 +2306,7 @@ def finished_line(S):
                 f"reviews are on file and the pages are written. Left out at their request, and not proved: {left}.")
     else:
         head = "Finished: every result of every paper is proved, the reviews are on file and the pages are written."
-    return head + "\n" + back + ".\n" + template_line()[0]
+    return head + "\n" + back + ".\n" + template_line()[0] + "\n" + NOT_CHECKED
 
 # --- commands ---------------------------------------------------------------------------------------------------
 

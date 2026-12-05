@@ -105,8 +105,8 @@ Read the document for the stage you are at before acting. Read `docs/2-workflow.
    issue (`docs/7-issues.md`), and nothing may ever loosen what the gate accepts. The gate reports every file
    of `tools/` that differs from the template, to the mathematician and to anyone who checks the work later.
 11. **"All proved" is not "done".** A paper is done only after the finishing phase of `docs/9-finishing.md`:
-   review rounds until one finds nothing (three at most, unless the mathematician says otherwise), a
-   skeptical-referee round with every finding adjudicated, the headline theorem as one statement, the main
+   review rounds until one finds nothing wrong with a statement (three at most, unless the mathematician says
+   otherwise), a skeptical-referee round with every finding adjudicated, the headline theorem as one statement, the main
    statements translated back for the mathematician, the pages written for them, and a fresh-clone build. Once
    those pages exist, keep them true: when a correction is added, a result gains a stronger companion or a name
    they mention moves, update the page in the same commit.

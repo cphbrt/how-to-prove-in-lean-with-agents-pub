@@ -73,7 +73,9 @@ in the project folder and say "continue". Everything a later session needs is in
      plan's allowance, and you cannot see how much. They can say "go slower" or "go faster"; they can set a
      limit ("work for three hours", "only Sections 1 to 3"); and the cheapest first step is "stop when the
      statements are frozen", after which they can read their main statements as the Lean has them before any
-     proving is paid for (`docs/6-pacing.md`). The progress page shows the hours at work and a forecast.
+     proving is paid for (`docs/6-pacing.md`). Once everything is proved, review rounds check the statements
+     against the paper; they cost about as much again, and "one review round is enough" shortens them. The
+     progress page shows what is being done now, the hours at work and a forecast.
    - The one thing that is theirs to check: when the statements are written and reviewed, you will put their
      main definitions and theorems, translated back from the Lean into ordinary mathematics, in
      `MAIN-STATEMENTS.md`, and tell them. Reading that page against the paper is worth doing as soon as it is
@@ -126,9 +128,13 @@ folder it is. Work from inside it, and read `AGENTS.md` first.
 
 ## C. When it is finished
 
-`python3 tools/check.py --status` says the work is finished (`docs/9-finishing.md`, "Done"). Tell the user,
-and repeat to them what its last lines say: how many statements were translated back, whether the paper was
+`python3 tools/check.py --status` says `Finished`, and you have gone through the rest of the list under "Done"
+in `docs/9-finishing.md`, which no program checks: the word alone is not the end. Tell the user, and repeat to
+them what its lines say: how many of the statements `MAIN-STATEMENTS.md` shows, whether the paper was
 narrowed (PARTIAL SCOPE, and what was left out), and whether the gate's own files are those of the template.
+Say how the reviews ended, in a sentence, and that the folder exists only on this computer, with no copy
+anywhere else, and that its history carries the name and e-mail address git is set up with here, which
+matters if they publish it.
 Point them to the pages written for them at the top of the folder, in this order: `MAIN-STATEMENTS.md` (the main
 definitions and theorems as the Lean states them, in plain mathematics: reading it against their paper is the
 one check that is theirs to make), `README.md` (what was proved and what "proved" means), `CORRECTIONS.md`

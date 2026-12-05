@@ -38,7 +38,7 @@ Each of these has produced a wrong statement in real projects.
 | Trap | What happens | Defence |
 |---|---|---|
 | `ContDiff ℝ ⊤ f` | In current Mathlib this means analytic, not smooth | Write `ContDiff ℝ ∞ f` (after `open scoped ContDiff`) for smooth |
-| `∫ t, f t + c` | The binder takes everything to its right: this is ∫ (f t + c). Same for `∑` and `⨆` | Parenthesize: `(∫ t, f t) + c` |
+| `∫ t, f t + c` and `∑ i, f i + c` | They read differently. `∫`, `∫⁻`, `⨆`, `⨅`, `⋃` take in everything up to the next relation sign: `∫ t, f t + c` is ∫ (f t + c). `∑`, `∏` and `∑'` bind more tightly than `+` (and less tightly than `*`): `∑ i, f i + c` is (∑ f i) + c | Parenthesize, both ways: `(∫ t, f t) + c`, `∑ i, (f i + c)` |
 | Division by zero | `x / 0 = 0` in Lean | State that denominators are nonzero |
 | Non-integrable integrals | `∫ f = 0` when `f` is not integrable | State integrability |
 | `ℝ≥0∞` and `ℝ≥0` | Subtraction is truncated at 0; `(∞).toReal = 0` | Convert finite quantities to `ℝ` before subtracting |
@@ -120,9 +120,12 @@ with that fingerprint (the reviewer's, or in the last case above your own separa
 reviewer, or one changed to answer a "Differs" or "Cannot tell". A new statement added beside an old one leaves
 the old one's verdict as it was.
 
-**Keep what the reviewer wrote.** Save each reviewer's answer, as it came, in `sources/<id>/reviews/` (one file
-per review, named by date and section: `2026-12-04-section-2.md`), with the brief it was given and the
-fingerprints it was shown, and name that file in the `Notes` cell of every row that rests on it. The gate reads
+**Keep what the reviewer wrote.** Have each reviewer write its answer itself into a file you name in its brief,
+under `sources/<id>/reviews/` (one file per review, named by date and section: `2026-12-04-section-2.md`; it
+edits nothing else), beside the brief it was given, written out whole, and the fingerprints it was shown
+(`2026-12-04-section-2-brief.md`), and name the review's file in the `Notes` cell of every row that rests on
+it. Do not type a reviewer's answer out yourself from its message: a word can change on the way. If your tool
+leaves no other way, say so in the file's first line. The gate reads
 only the row; the file is what lets a later reviewer, the mathematician, or anyone who doubts a verdict see
 that a review of that statement took place and what it said. A row with no review on file behind it is a row
 you wrote yourself.

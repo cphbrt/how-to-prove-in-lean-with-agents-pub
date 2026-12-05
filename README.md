@@ -120,7 +120,8 @@ you the session has stopped.
   paper means by a second agent that did not write it, on the strongest model your plan offers, and each
   definition is tested on a standard example and on a near-miss. Only statements that pass are frozen, and only frozen
   statements count. At the end, fresh reviewers and deliberately skeptical referees go through everything again,
-  for up to three rounds (more if you ask); if the last round still found something, the cover page says what.
+  for up to three rounds (more if you ask, fewer if you say "one review round is enough"); a round is repeated
+  only when it found something wrong with a statement, and if the last one still did, the cover page says what.
 - **What a finished run establishes.** That every proved Lean theorem follows from Lean's three standard
   axioms: the kernel has checked it. Whether the Lean definitions and statements say what your paper says is
   not something Lean can check. That rests on repeated adversarial review by agents, which catches a great deal

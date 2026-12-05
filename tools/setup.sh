@@ -27,11 +27,22 @@ if [ -n "$short" ]; then
   echo "Not enough free disk to set up: $short. Nothing was downloaded. Tell the user; do not delete anything to make room. Run this again when there is room."
   exit 1
 fi
-if ! command -v lake >/dev/null && [ ! -x "$HOME/.elan/bin/lake" ]; then
+if ! command -v lake >/dev/null && [ ! -x "$elan_home/bin/lake" ]; then
   echo "Installing elan, Lean's toolchain manager: downloading and running Lean's official installer from elan.lean-lang.org…"
   curl https://elan.lean-lang.org/elan-init.sh -sSf | sh -s -- -y --default-toolchain none
 fi
-export PATH="$HOME/.elan/bin:$PATH"
+export PATH="$elan_home/bin:$PATH"
+# Memory decides how much may be compiled side by side (docs/6-pacing.md, "Memory"). Measured before the first
+# build, which on a small computer must already run one file at a time.
+gb=$(python3 -c 'import sys; sys.path.insert(0, "tools"); import check; g = check.memory_gb(); print(int(g) if g else "?")' 2>/dev/null || echo "?")
+if [ "$gb" = "?" ]; then
+  memory="The memory of this computer could not be measured: if it has less than 12 GB, compile one file at a time (docs/6-pacing.md, \"Memory\"): no sub-agents compiling side by side, and LEAN_NUM_THREADS=1 in front of every lake build."
+elif [ "$gb" -lt 12 ]; then
+  memory="This computer has about $gb GB of memory: compile one file at a time (docs/6-pacing.md, \"Memory\"): no sub-agents compiling side by side, and LEAN_NUM_THREADS=1 in front of every lake build."
+  export LEAN_NUM_THREADS="${LEAN_NUM_THREADS:-1}"
+else
+  memory="This computer has about $gb GB of memory."
+fi
 if [ ! -d .lake/packages/mathlib/.lake/build/lib ]; then
   echo "Fetching Mathlib's prebuilt files (a few minutes)…"
   lake exe cache get
@@ -42,11 +53,5 @@ lake build
 if [ -f sources/example/claims.txt ] && [ -d Papers/Example ]; then
   python3 tools/check.py example
 fi
-# Memory decides how much may be compiled side by side (docs/6-pacing.md, "Memory").
-gb=$(python3 -c 'import os; print(os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") // 2**30)' 2>/dev/null || echo "?")
-if [ "$gb" != "?" ] && [ "$gb" -lt 12 ]; then
-  echo "This computer has about $gb GB of memory: compile one file at a time (docs/6-pacing.md, \"Memory\"): no sub-agents compiling side by side, and LEAN_NUM_THREADS=1 in front of every lake build."
-else
-  echo "This computer has about $gb GB of memory."
-fi
+echo "$memory"
 echo "Set-up complete."

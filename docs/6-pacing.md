@@ -53,13 +53,17 @@ only purpose is to learn them. The mathematician sees their usage in their own a
 words.
 
 - **By default**: two or three sub-agents at a time on independent READY items (`docs/4-proving.md`), the lead
-  working alongside them.
+  working alongside them where the tool lets it (in some, the lead waits until its sub-agents return).
 - **"Go faster"**: as many sub-agents as there are independent READY items, up to about ten at a time.
 - **"Go slower"**, or "leave me more of my subscription": prove alone, take the items that unblock the most, and
   avoid long explorations. Statement reviews still go to a fresh reviewer.
 
 Write the pace they asked for as the first line of the Handoff section of `sources/<id>/NOTES.md` (`Pace: …`),
-so that later sessions keep to it. It holds until they change it. Never ask them for usage figures. The pace
+so that later sessions keep to it. It holds until they change it. Under it keep one line `Now: …` that says in
+a few plain words what is being done at this moment (`Now: proving Lemma 3.2 and Lemma 3.4, two sub-agents`;
+`Now: review round 1 of at most 3, the referees are reading`), rewritten before each wave of work and each
+review, with `python3 tools/progress.py` run after: the progress page prints it at its top, and without it
+the mathematician cannot tell what their allowance is being spent on. Never ask them for usage figures. The pace
 governs every phase: under "go slower" the reviewers, referees and translators of `docs/9-finishing.md` run one
 at a time as well.
 
@@ -96,8 +100,9 @@ and each is recorded where a later session will find it. Offer none of them unas
 - **Fewer or more review rounds.** `docs/9-finishing.md` stops the finishing loop after three rounds unless
   they say otherwise. Record what they said under the pace line (`Review rounds: 1`).
 
-You still cannot see their allowance. What you can give them is on the progress page: the hours this project
-has been at work each day and the results proved in them, which they can set beside their plan's usage page.
+You still cannot see their allowance. What you can give them is on the progress page: what is being done now,
+the hours this project has been at work each day and the results proved in them, and which review reports are
+on file, which they can set beside their plan's usage page.
 
 ## Never lose work to a limit
 
