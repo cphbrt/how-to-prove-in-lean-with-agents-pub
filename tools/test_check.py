@@ -1373,11 +1373,14 @@ class ProgressPage(GateTest):
         p.write("sources/p/COVERAGE-2.md", " \n")
         p.write("sources/p/second-opinion/a.md", "MATCH\n")
         p.write("sources/p/second-opinion/b.md", "MATCH\n")
+        p.write("sources/p/second-opinion/a-brief.md", "Assume it is wrong.\n")          # (found by a reviewer: briefs were counted)
+        p.write("sources/p/second-opinion/b-brief.md", "Assume it is wrong.\n")
         # Found in a test run: "Final review: done" stood on the page while its findings were being worked on.
         for text in self.page(p):
             self.assertIn("Review reports on file since the last result was proved: final review 2, coverage pass 1, "
                           "skeptical referees 2, confirmation round 0.", text)
-            self.assertIn("not that what it found is settled", text)
+            self.assertIn("not that what it found is settled; the reviews are over when the last confirmation round "
+                          "lists nothing about a statement and nothing is left below.", text)
             self.assertNotIn("Final review of the statements: done", text)
 
     def test_no_proved_row_with_a_shortcut(self):
@@ -4352,6 +4355,99 @@ class Text(GateTest):
             self.assertIn(part, lean)
         self.assertNotIn("_proof", lean)
 
+    def test_what_the_form_of_a_type_promises_is_tried(self):
+        # Found by a reviewer, each of them, as a false statement printed like a true one. The printer took an
+        # implicit argument for readable wherever it stood in the type of a printed argument: but `i : Fin 4`
+        # shows neither `a` nor `b` of `Fin (a + b)`, and `x : Nat` nothing of `C` where `Carrier C` is `Nat` by
+        # definition. A universe level that is only in the type of the whole was not printed. An instance
+        # built from the later of two candidates was left out as "the one in scope". And what a reader knows
+        # of a type was kept as a list of values, so that `α` being `Nat` made `β` known where `β` was `Nat` too.
+        p = self.project(Project({"Papers/Y/Statements.lean": """            namespace Y
+            def Carrier (C : Nat) : Type := Nat
+            def Bounded {C : Nat} (x : Carrier C) : Prop := (show Nat from x) ≤ C
+            def origin {C : Nat} : Carrier C := C
+            def twoOrOne : Carrier 2 := @origin 1
+            def useN (x : Nat) : Prop := x = 0
+            def InFirst {a b : Nat} (i : Fin (a + b)) : Prop := i.val < a
+            def Ordered {a b : Nat} (h : a + b = 4) : Prop := a < b
+            def pick {β : Nat → Type} {a : Nat} (x : β a) : Nat := a
+            def valueAt {β : Nat → Type} {a : Nat} (d : (n : Nat) → β n) : β a := d a
+            structure Flat where
+              n : Nat
+            instance : LE Flat := ⟨fun _ _ => True⟩
+            def Low {a b : Flat} (h : a ≤ b) : Prop := a.n < b.n
+            def Below {α : Type} [LE α] {a b : α} (h : a ≤ b) : Prop := b ≤ a
+            theorem forms (x : Nat) (i : Fin 4) (j : Fin (1 + 3)) (h : 4 = 4) (lo : (⟨0⟩ : Flat) ≤ ⟨1⟩)
+                (α : Type) [LE α] (a b : α) (ab : a ≤ b) :
+                (@Bounded 2 x → @Bounded 1 x) ∧ (@InFirst 3 1 i → @InFirst 1 3 i) ∧ (@InFirst 1 3 j → @InFirst 3 1 j)
+                  ∧ (@Ordered 1 3 h → @Ordered 3 1 h) ∧ useN twoOrOne ∧ (useN (@origin 1) → useN (@origin 2))
+                  ∧ @pick (fun _ => Nat) 3 (5 : Nat) = @pick (fun _ => Nat) 4 (5 : Nat)
+                  ∧ (Low lo → @Low ⟨1⟩ ⟨0⟩ lo) ∧ Below ab
+                  ∧ @valueAt (fun _ => Nat) 3 (fun n => n) = @valueAt (fun _ => Nat) 4 (fun n => n)
+                  ∧ (let c : Carrier 2 := @origin 1; useN c) := sorry
+            def Space.{v} : Type (v + 1) := Type v
+            def Fits.{v} (α : Type v) : Prop := Nonempty α
+            def Swap.{v, w} (α : Type w) (β : Type v) : Prop := Nonempty (α × β)
+            theorem levels.{v} : (Fits Space.{0} → Fits Space.{1} → Fits Space.{v})
+                ∧ (Swap.{0, 1} (Type 0) Nat → Swap.{1, 0} Nat (Type 0)) := sorry
+            class TagA (X : Type) where
+              a : Nat
+            class TagB (X : Type) where
+              b : Nat
+            class TagAB (X : Type) where
+              out : Nat
+            instance instTagAB {X : Type} [TagA X] [hb : TagB X] : TagAB X := ⟨hb.b⟩
+            theorem compound (X : Type) (ha : TagA X) (b₁ b₂ : TagB X) :
+                @TagAB.out X (@instTagAB X ha b₂) = 0 ∧ @TagAB.out X (@instTagAB X ha b₁) = 0 := sorry
+            def Apply {α β : Type} (x : α) (f : α → List β) : Prop := (f x).length = 0
+            structure Box (α β : Type) where
+              d : Unit
+            def emptyBox {α β : Type} : Box α β := ⟨()⟩
+            def UseBox {α β : Type} (x : α) (b : Box α β) : Prop := Nonempty β
+            theorem collide : Apply (0 : Nat) (fun _ => ([] : List Nat)) ∧ Apply (0 : Nat) (fun _ => ([] : List Empty))
+                ∧ UseBox (0 : Nat) (@emptyBox Nat Nat) ∧ UseBox (0 : Nat) (@emptyBox Nat Empty) := sorry
+            end Y
+            """}, ["Y.forms", "Y.levels", "Y.compound", "Y.collide"]))
+        names = ["Y.forms", "Y.levels", "Y.compound", "Y.collide"]
+        freeze(p, names)
+        p.write("sources/p/main.txt", "".join(n + "\n" for n in names))
+        code, out = p.gate("p", "--translate")
+        self.assertEqual(code, 0, out)
+        text, lean = p.read("sources/p/back-translation/TEXT.md"), p.read("sources/p/back-translation/LEAN.md")
+        body, flat = text[text.index("````lean"):], " ".join(lean.split())
+        for part in (
+                # the type of the argument that is printed does not show the one that is left out: both are written
+                "@Y.Bounded (2 : Nat) x → @Y.Bounded (1 : Nat) x",
+                "@Y.InFirst (3 : Nat) (1 : Nat) i → @Y.InFirst (1 : Nat) (3 : Nat) i",
+                "@Y.Ordered (1 : Nat) (3 : Nat) h → @Y.Ordered (3 : Nat) (1 : Nat) h",
+                "@Y.pick (fun (x : Nat) ↦ Nat) (3 : Nat) (5 : Nat) = @Y.pick (fun (x : Nat) ↦ Nat) (4 : Nat) (5 : Nat)",
+                # it shows one, and that is the one used: left out. It shows another than the one used: written
+                "Y.InFirst j → @Y.InFirst (3 : Nat) (1 : Nat) j",
+                "Y.Low lo → @Y.Low { n := (1 : Nat) } { n := (0 : Nat) } lo",
+                # an order that is a variable shows its two sides as before
+                "∧ Y.Below ab ∧",
+                # printing the type of the whole would not show it either: all the arguments, then
+                "(@Y.valueAt (fun (x : Nat) ↦ Nat) (3 : Nat) fun (n : Nat) ↦ n) = @Y.valueAt (fun (x : Nat) ↦ Nat) (4 : Nat) fun (n : Nat) ↦ n",
+                "have c : Y.Carrier (2 : Nat) := (Y.origin : Y.Carrier (1 : Nat)); Y.useN c",
+                # the type a term is printed under is not the type it has: said
+                "def Y.twoOrOne : Y.Carrier (2 : Nat) := (Y.origin : Y.Carrier (1 : Nat))",
+                "Y.useN (Y.origin : Y.Carrier (1 : Nat)) → Y.useN (Y.origin : Y.Carrier (2 : Nat))",
+                # a level that only the type of the whole holds, and the order of two levels
+                "Y.Fits Y.Space.{0} → Y.Fits Y.Space.{1} → Y.Fits Y.Space.{v}", "def Y.Space.{v} : Type (v + 1) :=",
+                "def Y.Swap.{v, w} : Type w → Type v → Prop :=", "theorem Y.levels.{v} :", "def Y.Fits.{v} : Type v → Prop :=",
+                # an instance built from the later of two candidates is not "the one in scope"
+                "@Y.TagAB.out X (@Y.instTagAB X ha b₂) = (0 : Nat) ∧ @Y.TagAB.out X (@Y.instTagAB X ha b₁) = (0 : Nat)",
+                # what the first argument gives says nothing about the second, also where the two are the same type
+                "Y.Apply (0 : Nat) fun (x : Nat) ↦ ([] : List Nat)", "Y.Apply (0 : Nat) fun (x : Nat) ↦ ([] : List Empty)",
+                "Y.UseBox (0 : Nat) (Y.emptyBox : Y.Box Nat Nat)", "Y.UseBox (0 : Nat) (Y.emptyBox : Y.Box Nat Empty)"):
+            self.assertIn(part, flat)
+        self.assertNotIn("theorem Y.forms.{", flat)
+        for part in (r"Def\d+\.\{1\} Def\d+\.\{0\} → Def\d+\.\{2\} Def\d+\.\{1\} → Def\d+\.\{v \+ 1\} Def\d+\.\{v\}",
+                     r"def Def\d+\.\{v\} : Type \(v \+ 1\) :=", r"def Def\d+\.\{v\} : Type v → Prop :=",
+                     r"Def\d+\.\{0, 1\} Type Nat → Def\d+\.\{1, 0\} Nat Type", r"def Def\d+\.\{v, w\} : Type w → Type v → Prop :=",
+                     r"@Def\d+ \(2 : Nat\) x → @Def\d+ \(1 : Nat\) x"):
+            self.assertRegex(body, part)
+
     def test_notation_of_a_borrowed_library_is_switched_off(self):
         # Found by a reviewer: a library kept under vendor/ has module names of its own (`Borrowed`, not
         # `vendor.…`), and its notation was printed as if it were Lean's.
@@ -4619,9 +4715,9 @@ class Translated(GateTest):
         rel = "sources/p/back-translation/OUTPUT.md"
         answer, items = p.read(rel), re.findall(r"(?m)^-- (\S+)$", p.read("sources/p/back-translation/TEXT.md"))
         p.write(rel, answer.replace(f"## {items[1]}\n", f"<!--\n\n## {items[1]}\n") + "-->\n")
-        only(self, p, "it holds HTML, `<!--`, which can hide what follows it on the page")
+        only(self, p, "it holds `<!--`: a `<` with a letter, `/`, `!` or `?` straight after it can be taken for the start of HTML")
         p.write(rel, answer + "A note. <details><summary>more</summary>\n")
-        only(self, p, "it holds HTML, `<details>`")
+        only(self, p, "it holds `<details><su`")
         p.write(rel, answer + "```\ncode, and no end to it\n")
         only(self, p, f"the section for {items[-1]} opens a code block")
         # a heading inside a code block is not a heading: that declaration then has no section
@@ -4630,8 +4726,57 @@ class Translated(GateTest):
         # a section of dots says nothing
         p.write(rel, answer.replace(f"What {items[1]} says, in words.", "… ."))
         only(self, p, f"no section for {items[1]})")
-        # mathematics and code are not HTML
-        p.write(rel, answer + "If $a<b$ and $c>d$, then $$x<y>z$$; in Lean, `a <b> c`.\n\n```lean\nexample : a <b> c\n```\n")
+        # Found by a reviewer: the gate took `$…$` and backticks for places where HTML is not HTML, and programs
+        # that show Markdown do not agree with it on where those end. A tag with `<` in an attribute, a tag
+        # after an escaped `$`, after backticks that do not pair, in a formula that runs over a line: each was
+        # let through and hid the rest of the page. Nothing is exempt now: no `<` is followed by a letter.
+        p.write(rel, answer + '<details title="<">\n')
+        only(self, p, "a `<` with a letter, `/`, `!` or `?` straight after it")
+        m = p.module()
+        for hidden in ['<details title="<">', "It costs \\$5 <details> and \\$6.", "`` a ` <details> ` b",
+                       "$a\n<details>\nb$", "$a<b$", "`a <b> c`", "```lean\nexample : a <b> c\n```",
+                       "$$\nx </b\n$$", "a <?php", "a <!DOCTYPE", "<http://example.org>", "a\r<b"]:
+            self.assertIn("a `<` with a letter, `/`, `!` or `?` straight after it", m.hides("Text.\n" + hidden + "\n") or "", hidden)
+        # a formula opened in one section and closed in a later one takes in what stands between them
+        p.write(rel, answer.replace(f"## {items[1]}\n", f"$$\n\n## {items[1]}\n") + "$$\n")
+        only(self, p, f"the section for {items[0]} holds `$$` an odd number of times")
+        # a code fence is read in one form only: what one program takes for a fence, another takes for text
+        p.write(rel, answer + "```a`b\n## x\n```\n")
+        only(self, p, " is a code fence (``` or ~~~) the gate cannot be sure of")
+        keys = {"Def1", "Def2"}
+        text = "## Def1\n\nOne.\n\n## Def2\n\nTwo.\n"
+        self.assertEqual(m.sections(text, keys), ({"Def1": "One.", "Def2": "Two."}, []))
+        for fence, line, inside in [("```a`b\n## x\n```", 9, False), (" ```\ncode\n ```", 9, False), ("> ```\n> code\n> ```", 9, False),
+                                    ("- ```\n  code\n  ```", 9, False), ("\t~~~\ncode", 9, False), ("1. ~~~\ncode", 9, False),
+                                    ("```\ncode\n  ```\n```", 11, True), ("~~~\n~~~ more\n~~~", 10, True),
+                                    ("````\n```\n````", 10, True), ("```\n    ```\n```", 10, True)]:
+            wrong = m.sections(text + "\n" + fence + "\n", keys)[1]
+            self.assertEqual(wrong[:1], [f"line {line}{', inside a code block,' if inside else ''} is {m.FENCE_FORM}"], fence)
+        self.assertEqual(m.sections(text + "\n~~~ lean `x`\n## Def1\n```\n~~~~\n\n````md\n## Def2\n~~~\n`````\n", keys)[1], [])
+        self.assertEqual(m.sections("## Def1\n\n```\n\n## Def2\n\nTwo.\n", keys),
+                         ({"Def1": "```\n\n## Def2\n\nTwo."}, ["the section for Def1 opens a code block (a line of ```) and does not close it"]))
+        self.assertEqual(m.sections("## Def1\n\n$$a$$ and $$\n\n## Def2\n\n$$ b $$\n", keys)[1],
+                         ["the section for Def1 holds `$$` an odd number of times: a displayed formula is opened and not closed"])
+        # a heading may stand after up to three spaces, and a name underlined is a heading too
+        self.assertEqual(m.sections(text + "\n   ## Def2\n\nAgain.\n", keys)[1], ["two sections for Def2"])
+        self.assertEqual(m.sections(text + "\n    ## Def2\n\nAgain.\n", keys)[1], [])            # four spaces: code
+        self.assertIn("Def2 is made a heading by the line of `=` under it", m.sections(text + "\nDef2\n===\n\nAgain.\n", keys)[1][0])
+        self.assertIn("Def2 is made a heading by the line of `-` under it", m.sections(text + "\n`Def2`:\n  -\n\nAgain.\n", keys)[1][0])
+        self.assertEqual(m.sections(text + "\nDef2\n\n---\n\nAgain.\n", keys)[1], [])
+        # lines that are not shown, and characters on which programs disagree where a line ends
+        p.write(rel, answer + "\n[n]: finite\n")
+        only(self, p, "line 28 begins with `[…]:`, which a program that shows the page takes for the target of a link")
+        self.assertIn("line 3 begins with `[…]:`", m.hides("a\n\n  [a\nb]: c\n"))
+        for shown in ("a\n\n    [n]: code\n", "a [n]: b\n", "[a\n\nb]: c\n", "[a, b] : c\n"):
+            self.assertIsNone(m.hides(shown), shown)
+        for ch in "\x0c\x0b\x1c\x85  \x00\x7f":
+            self.assertIn(f"line 2 holds a character that does not print (U+{ord(ch):04X})", m.hides(f"a\nb{ch}```\nc\n"), repr(ch))
+        self.assertIn("(U+000D)", m.hides("a\rb\n"))
+        for shown in ("a\r\nb\tc\n", "é ∀ ∫ ⟨x⟩ 𝔸 ℝ\n", "a < b, a <- b, a <| b, x <= y, a <2, < a, a<\n"):
+            self.assertIsNone(m.hides(shown), shown)
+        # mathematics and code with a space after every `<` are let through
+        p.write(rel, answer + "If $a < b$ and $c>d$, then $$x < y>z$$; in Lean, `a < b ∧ b <= c`, and $\\langle x, y \\rangle$.\n\n"
+                              "```lean\nexample : a < b ∧ (b <| c) = d ∧ a <-> b\n```\n\n~~~\n## not a heading\n~~~~\n")
         only(self, p, "MAIN-STATEMENTS.md is not the page the gate writes")
         p.gate("--page")
         code, out = p.gate("--status")
@@ -4639,7 +4784,7 @@ class Translated(GateTest):
         # the quotations are held to the same
         paper = p.read("sources/p/back-translation/PAPER.md")
         p.write("sources/p/back-translation/PAPER.md", paper + "<!-- -->\n")
-        only(self, p, "PAPER.md does not quote the paper for every main statement once (it holds HTML, `<!--`")
+        only(self, p, "PAPER.md does not quote the paper for every main statement once (it holds `<!--`")
         p.write("sources/p/back-translation/PAPER.md", paper + f"## {CLAIMS[0]}\n\nAnother sentence.\n")
         only(self, p, f"PAPER.md does not quote the paper for every main statement once (two sections for {CLAIMS[0]})")
 

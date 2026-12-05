@@ -35,15 +35,25 @@ from what is printed:
   instances    An instance argument is left out only where it is the one a reader assumes: the one instance
                resolution finds at that place, and the only candidate in scope. Every other one (the metric
                of an outer binder where an inner one is in scope, either of two metrics on one type, an
-               instance that an `open scoped` supplied) is printed in full, with `@`. Otherwise
-               `dist x y = dist x y` can be a statement about two different metrics.
-  implicits    An implicit argument is left out only where it can be read off the type of an argument that is
-               printed (or is fixed by an instance, as the type of `a * b` is). One that cannot is shown:
-               the term is printed with its type, `(Set.univ : Set ℕ)`, where the type holds it and is not
-               known from the other arguments; otherwise the application is printed with all its arguments,
+               instance that an `open scoped` supplied, an instance built from one of two candidates) is
+               printed in full, with `@`. Otherwise `dist x y = dist x y` can be a statement about two
+               different metrics.
+  implicits    An implicit argument is left out only where a reader who matches the type a function asks of
+               an argument with the type that argument is printed with gets it, and gets the value it has
+               (or where an instance fixes it, as the type of `a * b`). That is tried on each application,
+               because the form of a type promises nothing: `i : Fin 4` shows neither `a` nor `b` of
+               `Fin (a + b)`; and if `Carrier C` is defined to be `ℝ` for every `C`, then `x : Carrier 2`
+               is accepted where `Carrier 1` is asked for. One that cannot be read is shown: the term is
+               printed with its type, `(Set.univ : Set ℕ)`, where the type holds it and is not known from
+               where the term stands; otherwise the application is printed with all its arguments,
                `@Bounded (1 : ℝ) f`. Otherwise `Bounded f → Bounded f` can be a statement about two bounds.
-  universes    A constant whose universe parameter is in none of its arguments is printed with its levels,
-               `Small.{0}`; a placeholder likewise, also where it is used at two levels.
+               What is known from where a term stands is kept by place: in `Apply (0 : ℕ) fun x ↦ Set.univ`
+               with `Apply {α β} (x : α) (f : α → Set β)` the first argument gives `α`, and that says
+               nothing about `β`, whatever `β` is.
+  universes    A constant with a universe parameter that is in the type of none of its arguments is printed
+               with its levels (`Small.{0}`; `Space.{0}`, where `Space.{u} : Type (u + 1)`); a placeholder
+               likewise, also where it is used at two levels. A declaration that has universe parameters
+               is written out with them after its name, in their order (`def Def1.{u, v}`).
   proofs       A proof inside a term is printed as `(⋯ : statement)`, and the statement is marked like any
                other term. Lean stores some proofs as auxiliary theorems (`foo._proof_1`), which it would
                print by that name: those are treated the same way.
@@ -199,15 +209,23 @@ def withItsType (e : Expr) : Expr := marked `pp.analysis.needsType e
 /-- Printed with its universe levels, `c.{0, u}`. -/
 def withLevels (e : Expr) : Expr := marked `pp.universes e
 
-/-- Whether `ci` has a universe parameter that its type does not mention (`def Small.{u} : Prop := …`): no
-argument of it can show at which level it is used. -/
+/-- Whether `ci` has a universe parameter that none of its arguments can show: one that is not in the type
+of any of its binders (`def Small.{u} : Prop := …`, and `def Space.{u} : Type (u + 1)`, whose level is only in
+the type of the whole: `Fits Space.{0}` and `Fits Space.{1}` are two statements). -/
 def phantomLevels (ci : ConstantInfo) : Bool :=
-  let inType := (collectLevelParams {} ci.type).params
-  ci.levelParams.any (!inType.contains ·)
+  let rec binders (t : Expr) (s : CollectLevelParams.State) : CollectLevelParams.State :=
+    match t with
+    | .forallE _ d b _ => binders b (collectLevelParams s d)
+    | .mdata _ b => binders b s
+    | _ => s
+  let shown := (binders ci.type {}).params
+  ci.levelParams.any (!shown.contains ·)
 
-/-- Whether `x` stands in `t` at a place where its value can be read off the value of `t`: by itself (`α` in
+/-- Whether `x` stands in `t` at a place where its value could be read off the value of `t`: by itself (`α` in
 `Set α`), or applied to nothing but bound variables (`p` in `∃ x, p x`), not applied to anything else (`β` in
-`β a`: many functions take `a` to the same thing). -/
+`β a`: many functions take `a` to the same thing). This looks at the form of `t` only and says where reading
+is worth trying; whether it gives the right value in a given application is tried there (`Shape.confirmed`):
+`Fin (a + b)` holds `a` and `b` in such places, and an argument of type `Fin 4` shows neither. -/
 partial def readable (x : Expr) (t : Expr) : Bool :=
   match t with
   | .app .. =>
@@ -228,7 +246,8 @@ structure Shape where
   outs : Array (Array Nat) := #[]
   inResult : Array Bool := #[]
 
-def shape (f : Expr) (n : Nat) : MetaM Shape := do
+/-- The shape that the type of `f` has by its form. -/
+def form (f : Expr) (n : Nat) : MetaM Shape := do
   let env ← getEnv
   forallBoundedTelescope (← inferType f) n fun xs body => do
     let mut s : Shape := {}
@@ -251,6 +270,55 @@ def shape (f : Expr) (n : Nat) : MetaM Shape := do
 def Shape.implicit (s : Shape) (i : Nat) : Bool :=
   s.kinds[i]? matches some .implicit | some .strictImplicit
 
+/-- Reading arguments of `f args` off a type, tried: the type of argument `j` (of the whole, for `j` the
+number of arguments), with unknowns in place of the arguments `open_` and the other arguments as they are, is
+matched with `against`, as a reader matches `Fin ?n` with the `Fin 4` they see. Returned are those of `open_`
+to which the match gives a value with nothing unknown left in it, and the value they have. So the form of a
+type promises nothing by itself. An argument of type `Fin 4` shows nothing of `a` and `b` in `Fin (a + b)`;
+one of type `ℝ` nothing of `C` in `Carrier C`, though `Carrier C` is `ℝ` by definition; and where the reader
+sees `x : Carrier 2` and reads `C = 2`, that counts only if `C` is 2 there (with `Carrier C` being `ℝ` for
+every `C`, Lean accepts `x` for any other `C` as well). -/
+def readOff (f : Expr) (args : Array Expr) (j : Nat) (open_ : Array Nat) (against : MetaM Expr) : MetaM (Array Nat) := do
+  if open_.isEmpty then return #[]
+  try
+    withNewMCtxDepth do
+      let mut type ← inferType f
+      let mut vals := #[]
+      for k in [0:j] do
+        let .forallE _ d b _ ← whnf type | return #[]
+        let v ← if open_.contains k then mkFreshExprMVar d else pure args[k]!
+        vals := vals.push v
+        type := b.instantiate1 v
+      if j < args.size then
+        let .forallE _ d _ _ ← whnf type | return #[]
+        type := d
+      unless ← isDefEq type (← against) do return #[]
+      open_.filterM fun k => do
+        let v ← instantiateMVars vals[k]!
+        if v.hasExprMVar then pure false else isDefEq v args[k]!
+  catch _ => return #[]
+
+/-- `s`, the shape `f` has by its form, with every reading it promises tried on the arguments `args`: of an
+implicit argument off the type of a later argument, as that type is where it is printed, and off the type of
+the whole, as it is printed when the whole is printed with its type. (What an instance needs to be found is
+left as it is.) -/
+def Shape.confirmed (s : Shape) (f : Expr) (args : Array Expr) : MetaM Shape := do
+  let n := s.kinds.size
+  if n > args.size then return s
+  let mut deps := #[]
+  for j in [0:n] do
+    if s.kinds[j]! == .instImplicit then deps := deps.push s.deps[j]!
+    else
+      let got ← readOff f args j (s.deps[j]!.filter s.implicit) (do instantiateMVars (← inferType args[j]!))
+      deps := deps.push (s.deps[j]!.filter fun i => !s.implicit i || got.contains i)
+  let whole := (Array.range n).filter fun i => s.implicit i && s.inResult[i]!
+  let got ← readOff f (args.extract 0 n) n whole (do instantiateMVars (← inferType (mkAppN f (args.extract 0 n))))
+  return { s with deps, inResult := (Array.range n).map got.contains }
+
+/-- What is needed of `f` applied to `args`, for a reader of the text. -/
+def shape (f : Expr) (args : Array Expr) : MetaM Shape := do
+  (← form f args.size).confirmed f args
+
 /-- Which implicit arguments a reader can work out. `out[i]` if it is so to begin with (`base`), if argument
 `i` can be read off the type of a later argument that is printed and whose own type the reader can tell
 (`shows`), or of a later implicit one that can be worked out itself, or if an instance fixes it as an output
@@ -270,34 +338,86 @@ def Shape.determined (s : Shape) (shows base : Array Bool) (skip : Option Nat :=
         if given then out := out.set! i true
   return out
 
+/-- What a reader knows of the type of a term from where it stands. `all`: the type as Lean has it (the
+term is itself a type or a statement, or is printed with its type). `upTo`: a type that the text gives, which
+may have gaps: metavariables stand for what the reader does not know (`ℕ → Set ?β`, for the second argument
+of `Apply (0 : ℕ) fun x ↦ Set.univ` where `Apply {α β} (x : α) (f : α → Set β)`: the first argument gives
+`α`, nothing gives `β`). The gaps are kept by place, not by value: that `α` is `ℕ` does not say that `β` is.
+And a type without gaps is still the type as the text gives it (the type a function asks of its argument, the
+type written after a definition's name), which need not be the type Lean has for the term in the same
+words. -/
+inductive Known where
+  | all
+  | nothing
+  | upTo (type : AbstractMVarsResult)
+
+/-- A type that may hold metavariables for what is not known, as what is known. -/
+def Known.of (type : Expr) : MetaM Known := do
+  return .upTo (← abstractMVars (← instantiateMVars type))
+
+/-- What is known of the type of the body of a function whose own type is known so far, `x` being the
+variable it binds. -/
+def Known.under (known : Known) (x : Expr) : MetaM Known := do
+  match known with
+  | .upTo r =>
+    try
+      let (_, _, type) ← openAbstractMVarsResult r
+      let .forallE _ _ b _ ← whnf type | return .nothing
+      Known.of (b.instantiate1 x)
+    catch _ => return .nothing
+  | k => return k
+
+/-- What a reader knows of the type of argument `i` of `f args`, when of the implicit arguments before it
+those in `fixed` are worked out and the others are not: the type `f` asks of it, with gaps for the others. -/
+def Shape.argType (s : Shape) (f : Expr) (args : Array Expr) (fixed : Array Bool) (i : Nat) : MetaM Known := do
+  try
+    let mut type ← inferType f
+    for j in [0:i] do
+      let .forallE _ d b _ ← whnf type | return .nothing
+      type := b.instantiate1 (← if s.implicit j && !fixed.getD j false then mkFreshExprMVar d else pure args[j]!)
+    let .forallE _ d _ _ ← whnf type | return .nothing
+    Known.of d
+  catch _ => return .nothing
+
+/-- Which implicit arguments of `f args` a reader can read off what they know of the type of the whole. -/
+def Shape.fromType (s : Shape) (known : Known) (f : Expr) (args : Array Expr) : MetaM (Array Bool) := do
+  let n := s.kinds.size
+  match known with
+  | .all => return s.inResult
+  | .nothing => return s.inResult.map fun _ => false
+  | .upTo r =>
+    let whole := (Array.range n).filter fun i => s.implicit i && s.inResult[i]!
+    let got ← readOff f (args.extract 0 n) n whole (do return (← openAbstractMVarsResult r).2.2)
+    return (Array.range n).map got.contains
+
 /-- The functions whose application Lean prints with its type already (a numeral `(2 : ℝ)`, a coercion
 `(↑n : ℝ)`). -/
 def printedWithType (f : Expr) : MetaM Bool := do
   let .const c _ := f | return false
   return c == ``OfNat.ofNat || (← getCoeFnInfo? c).isSome
 
-/-- Whether a reader of the printed text can tell the type of `e` from `e` itself, given that the values
-`vals` are known to them from where `e` stands: a variable (its binder is printed with its type), a proof
-(printed as its statement), a function with printed binder types; and an application all of whose implicit
-arguments can be worked out from the arguments that are printed. `∅` and `Set.univ` cannot, by themselves: of
-which type is not in the text. -/
-partial def evident (vals : Array Expr) (e : Expr) : MetaM Bool := do
+/-- Whether a reader of the printed text can tell the type of `e` from `e` itself, given what they know of
+it from where `e` stands (`known`): a variable (its binder is printed with its type), a proof (printed as its
+statement), a function with printed binder types; and an application all of whose implicit arguments can be
+worked out from the arguments that are printed. `∅` and `Set.univ` cannot, by themselves: of which type is
+not in the text. -/
+partial def evident (known : Known) (e : Expr) : MetaM Bool := do
   match e with
-  | .mdata _ b | .proj _ _ b => evident vals b
-  | .lam n t b bi => withLocalDecl n bi t fun x => evident #[] (b.instantiate1 x)
-  | .letE n t v b _ => withLetDecl n t v fun x => evident vals (b.instantiate1 x)
+  | .mdata _ b => evident known b
+  | .proj _ _ b => evident .nothing b
+  | .lam n t b bi => withLocalDecl n bi t fun x => evident .nothing (b.instantiate1 x)
+  | .letE n t v b _ => withLetDecl n t v fun x => evident known (b.instantiate1 x)
   | .app .. =>
     if ← (try isProof e catch _ => pure false) then return true
     let f := e.getAppFn
     let args := e.getAppArgs
     if ← printedWithType f then return true
-    unless ← evident #[] f do return false
-    let some s ← (try some <$> shape f args.size catch _ => pure none) | return true
+    unless ← evident .nothing f do return false
+    let some s ← (try some <$> shape f args catch _ => pure none) | return true
     let mut shows := #[]
     for h : i in [0:args.size] do
-      shows := shows.push (← if s.kinds[i]? == some .default then evident #[] args[i] else pure false)
-    let base := (Array.range s.kinds.size).map fun i => s.inResult[i]! && vals.contains args[i]!
-    let det := s.determined shows base
+      shows := shows.push (← if s.kinds[i]? == some .default then evident .nothing args[i] else pure false)
+    let det := s.determined shows (← s.fromType known f args)
     return (Array.range s.kinds.size).all fun i => !s.implicit i || det[i]! || !s.inResult[i]!
   | _ => return true
 
@@ -315,11 +435,14 @@ def expected (a : Expr) : MetaM Bool := do
     unless ← withNewMCtxDepth <| isDefEq found a do return false
     let local_ ← getLocalInstances
     let used := (collectFVars {} a).fvarIds.filter fun id => local_.any (·.fvar.fvarId! == id)
-    if used.isEmpty then return true
-    let others := local_.filter fun li => !used.contains li.fvar.fvarId!
-    match ← withReader (fun c => { c with localInstances := others }) <| synthInstance? type with
-    | none => return true
-    | some other => withNewMCtxDepth <| isDefEq other a       -- (the same thing under another name: a `have`)
+    -- Without all the variables it is built from, and without each of them by itself (an instance built from
+    -- `[A X]` and the later of two `[B X]`: without that one, the same construction takes the other).
+    let without := (if used.size > 1 then #[used] else #[]) ++ used.map (#[·])
+    for gone in without do
+      let others := local_.filter fun li => !gone.contains li.fvar.fvarId!
+      if let some other ← withReader (fun c => { c with localInstances := others }) <| synthInstance? type then
+        unless ← withNewMCtxDepth <| isDefEq other a do return false    -- (the same thing under another name, a `have`, passes)
+    return true
   catch _ => return false
 
 mutual
@@ -328,50 +451,48 @@ this file): instance arguments other than the `expected` one, implicit arguments
 determines, universe levels that no argument shows, and every proof wrapped so that its statement is printed
 from a marked term too. The term is walked with its binders opened, so that "the instance in scope" means
 what it meant when the term was elaborated. `known` is what the reader knows about the type of `e` from where
-it stands: all of it (`none`: a value under a printed type, an argument whose type the other arguments fix),
-or only that certain values occur in it. -/
-partial def mark (known : Option (Array Expr)) (e : Expr) : M Expr := do
+it stands. -/
+partial def mark (known : Known) (e : Expr) : M Expr := do
   unless e.isFVar || e.isConst || e.isSort || e.isLit || e.isBVar || e.isMVar do
     if ← (try isProof e catch _ => pure false) then
-      return mkApp2 (.const ``id [Level.zero]) (← mark none (← instantiateMVars (← inferType e))) e
+      return mkApp2 (.const ``id [Level.zero]) (← mark .all (← instantiateMVars (← inferType e))) e
   match e with
   | .const c us =>
     let env ← getEnv
     let some ci := env.find? c | return e
     if auxProof (← read) env c then
-      return mkApp2 (.const ``id [Level.zero]) (← mark none (ci.type.instantiateLevelParams ci.levelParams us)) e
+      return mkApp2 (.const ``id [Level.zero]) (← mark .all (ci.type.instantiateLevelParams ci.levelParams us)) e
     return if phantomLevels ci then withLevels e else e
   | .forallE n t b bi =>
-    let t ← mark none t
-    withLocalDecl n bi t fun x => return .forallE n t ((← mark none (b.instantiate1 x)).abstract #[x]) bi
+    let t ← mark .all t
+    withLocalDecl n bi t fun x => return .forallE n t ((← mark .all (b.instantiate1 x)).abstract #[x]) bi
   | .lam n t b bi =>
-    let t ← mark none t
-    withLocalDecl n bi t fun x => return .lam n t ((← mark known (b.instantiate1 x)).abstract #[x]) bi
+    let t ← mark .all t
+    withLocalDecl n bi t fun x => return .lam n t ((← mark (← known.under x) (b.instantiate1 x)).abstract #[x]) bi
   | .letE n t v b nd =>
-    let t ← mark none t
-    let v ← mark none v
+    let v ← mark (← Known.of t) v
+    let t ← mark .all t
     withLetDecl n t v fun x => return .letE n t v ((← mark known (b.instantiate1 x)).abstract #[x]) nd
   | .mdata d b => return .mdata d (← mark known b)
-  | .proj s i b => return .proj s i (← mark (some #[]) b)
+  | .proj s i b => return .proj s i (← mark .nothing b)
   | .app .. =>
     let f := e.getAppFn
     let args := e.getAppArgs
-    let s ← (try shape f args.size catch _ => pure {})
+    let s ← (try shape f args catch _ => pure {})
     let n := s.kinds.size
     let explicit (i : Nat) : Bool := s.kinds[i]? == some .default
     -- What the reader knows of the implicit arguments to begin with: those in the type of the whole, where
     -- that is known. Then which arguments show their own type: first each by itself, then each given what the
     -- others have fixed (`∫⁻ t, h t`: the function fixes the space, so the measure, `volume`, is known too).
-    let base := (Array.range n).map fun i =>
-      s.inResult[i]! && (match known with | none => true | some vs => vs.contains args[i]!)
+    let base ← s.fromType known f args
     let mut alone := #[]
     for h : i in [0:args.size] do
-      alone := alone.push (← if explicit i then evident #[] args[i] else pure false)
+      alone := alone.push (← if explicit i then evident .nothing args[i] else pure false)
     let mut shows := #[]
     for h : i in [0:args.size] do
       if explicit i && !alone[i]! then
         let rest := s.determined alone base (skip := some i)
-        shows := shows.push (← evident ((s.deps[i]!.filter (rest[·]!)).map (args[·]!)) args[i])
+        shows := shows.push (← evident (← s.argType f args rest i) args[i])
       else shows := shows.push alone[i]!
     -- Every argument that is printed ends up showing its type: by itself, from the others, or because it is
     -- printed with its type (below). So an implicit argument is worked out if it can be read off the type of
@@ -392,13 +513,12 @@ partial def mark (known : Option (Array Expr)) (e : Expr) : M Expr := do
       | some .instImplicit => out := out.push (← if usual[i]! then pure args[i] else inFull args[i])
       | some .implicit | some .strictImplicit =>
         -- (printed only with all the arguments; left as it is otherwise, for the notation that expects it so)
-        out := out.push (← if odd then mark (some #[]) args[i] else pure args[i])
+        out := out.push (← if odd then mark .nothing args[i] else pure args[i])
       | some .default =>
         let rest := s.determined shows base (skip := some i)
-        let implicits := s.deps[i]!.filter s.implicit
-        out := out.push (← mark (if implicits.all (rest[·]!) then none else some (implicits.filter (rest[·]!) |>.map (args[·]!))) args[i])
-      | none => out := out.push (← mark (some #[]) args[i])
-    let e := mkAppN (← mark (some #[]) f) out
+        out := out.push (← mark (← s.argType f args rest i) args[i])
+      | none => out := out.push (← mark .nothing args[i])
+    let e := mkAppN (← mark .nothing f) out
     if odd then return explicitly e
     return if ascribe && !(← printedWithType f) then withItsType e else e
   | _ => return e
@@ -415,15 +535,16 @@ partial def inFull (e : Expr) : M Expr := do
     let infos ← try pure (← getFunInfoNArgs f args.size).paramInfo catch _ => pure #[]
     let mut out := #[]
     for h : i in [0:args.size] do
-      out := out.push (← if infos[i]?.any (·.isInstImplicit) then inFull args[i] else mark (some #[]) args[i])
+      out := out.push (← if infos[i]?.any (·.isInstImplicit) then inFull args[i] else mark .nothing args[i])
     return explicitly (mkAppN f out)
-  | _ => mark (some #[]) e
+  | _ => mark .nothing e
 end
 
 /-- What is done to every term before it is printed, in both texts (see the head of this file). Each is a
 type, or a value under its printed type. -/
-def prepare (e : Expr) : M Expr := do
-  return plain (← withLCtx {} {} <| mark none e)
+def prepare (e : Expr) (type? : Option Expr := none) : M Expr := do
+  return plain (← withLCtx {} {} do
+    mark (← match type? with | some type => Known.of type | none => pure .all) e)
 
 /-- The declarations of this project that `e` mentions, each with the universe levels it is used at, added
 to `init`. -/
@@ -450,19 +571,21 @@ partial def closure (occ : Name × List Level) :
 of this project that they mention. With placeholders, every such constant becomes a free variable named by
 its placeholder, and long names of bound variables are replaced. The free variable's type is the constant's
 with the same replacements made in it: Lean prints from it the statement of a proof (`(⋯ : statement)`) and
-the type of a coercion, and nothing of the real names may come back that way. -/
-def withPlaceholders {α} (es : Array Expr) (k : (Expr → M Expr) → Array (Name × List Level) → M α) : M α := do
+the type of a coercion, and nothing of the real names may come back that way. `typeOf` gives, for a term
+that is a value, the type it is printed under. -/
+def withPlaceholders {α} (es : Array Expr) (k : (Expr → M Expr) → Array (Name × List Level) → M α)
+    (typeOf : Expr → Option Expr := fun _ => none) : M α := do
   let ctx ← read
   let mut prepared : Std.HashMap Expr Expr := {}
   let mut direct := #[]
   for e in es do
-    let p ← prepare e
+    let p ← prepare e (typeOf e)
     prepared := prepared.insert e p
     direct ← occurrences p direct
   let ready (e : Expr) : M Expr := do
     match prepared[e]? with
     | some p => pure p
-    | none => prepare e
+    | none => prepare e (typeOf e)
   unless ctx.anon do return ← k ready direct
   let mut state : Array (Name × List Level) × Array ((Name × List Level) × Expr) := (#[], #[])
   for occ in direct do
@@ -533,11 +656,12 @@ def shown (n : Name) : M Name := do
   let ctx ← read
   return if ctx.anon then ctx.names.getD n n else privateToUserName n
 
-/-- The name a declaration is written out under, with its universe parameters if no argument can show them
-(`def Def1.{u, v} : Prop`), so that `Def1.{0, 1}` where it is used can be read. -/
+/-- The name a declaration is written out under, with its universe parameters (`def Def1.{u, v} : Prop`), so
+that `Def1.{0, 1}` where it is used can be read: which level is which is their order here. (A theorem is not
+used at levels: only a parameter that nothing in its statement shows is named.) -/
 def heading (n : Name) : M String := do
   let ci ← getConstInfo n
-  let levels := if phantomLevels ci then ".{" ++ ", ".intercalate (ci.levelParams.map toString) ++ "}" else ""
+  let levels := if phantomLevels ci || (!ci.levelParams.isEmpty && !(ci matches .thmInfo _)) then ".{" ++ ", ".intercalate (ci.levelParams.map toString) ++ "}" else ""
   return s!"{← shown n}{levels}"
 
 /-- One binder of a telescope, as it is written before a colon. -/
@@ -630,7 +754,9 @@ def definition (n : Name) (ci : ConstantInfo) (value : Expr) : M String := do
   let isOpaque := ci matches .opaqueInfo _
   let word := if Meta.isInstanceCore env n then "instance" else if isOpaque then "opaque" else "def"
   let body? ← recursion? n
-  withPlaceholders (if isOpaque || body?.isSome then #[ci.type] else #[ci.type, value]) fun rename occs => do
+  -- (the value stands under the type that is printed after the name: that is what a reader knows of its type)
+  withPlaceholders (typeOf := fun e => if e == value then some ci.type else none)
+      (if isOpaque || body?.isSome then #[ci.type] else #[ci.type, value]) fun rename occs => do
     let head := under s!"{word} {← heading n} :" (← render (← rename ci.type))
     if isOpaque then
       return head ++ "\n  -- a constant of which Lean knows only this type: it has no definition that can be unfolded"

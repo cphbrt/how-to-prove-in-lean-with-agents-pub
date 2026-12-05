@@ -142,8 +142,11 @@ that reading to what was proved:
   - PAPER.md, in the same folder, is the lead's: under a heading line `## <Lean name>` for each main statement,
     the paper's own sentence, quoted, with where it stands, and any remark.
   - Both go on the page as they are, so neither may hold what would keep a reader from seeing the rest of the
-    page: no HTML (a comment or a `<details>` hides what follows it), and no code block left open. A section
-    with no word in it counts as missing.
+    page. HTML does (a comment or a `<details>` hides what follows it), and programs that show Markdown do
+    not agree on where HTML begins, so no `<` in them has a letter, `/`, `!` or `?` straight after it, in
+    formulas and code as well (`$a < b$`). No code block or displayed formula is left open, a code fence
+    stands at the very start of its line, no line has the form `[name]: …` (which is not shown), and every
+    character prints. A section with no word in it counts as missing.
   - `--page` writes MAIN-STATEMENTS.md from those files and from nothing else: for each main statement whether
     it is proved yet, the quotation, the translator's section word for word, the placeholders of what it rests
     on and the Lean text folded under it (with its real name, which the reader therefore meets after the
@@ -826,11 +829,13 @@ Names of the form `Def3`, `Thm9`, `Structure5`, `Structure5.field2`, `Class2`, `
 `Const8` and `a1`, `a2`, … stand for names that are withheld; every other name is Lean's or Mathlib's own.
 
 What Lean does not print, and how to read the text all the same:
-- Implicit arguments (those a definition binds in braces, `{C : ℝ}`). One is left out only where it can be
-  read off the types of the arguments that are printed. Where it cannot, the text shows it: `@f c x` is `f x`
-  with every argument written out, in the order in which the definition binds them, and `(∅ : Set ℕ)` is a
-  term printed with its type. Where an argument that is left out is a declaration of this text that the text
-  does not otherwise show, a line under the declaration says so.
+- Implicit arguments (those a definition binds in braces, `{C : ℝ}`). One is left out only where the types
+  say what it is: match the type the definition asks of an argument that is printed (`i : Fin n`) with the
+  type that argument has in the text (`Fin 4`), and what you get (`n` is 4) is the value that is meant. That
+  has been checked at each place. Where it cannot be read so, the text shows it: `@f c x` is `f x` with every
+  argument written out, in the order in which the definition binds them, and `(∅ : Set ℕ)` is a term printed
+  with its type. Where an argument that is left out is a declaration of this text that the text does not
+  otherwise show, a line under the declaration says so.
 - Instance arguments. An operation printed without `@`, such as `dist x y`, uses the only instance there can
   be at that place: the one variable in scope that provides it, whether bound as `[MetricSpace X]` or as
   `(m : MetricSpace X)`, or, where no variable does, the library's instance for the type. Wherever there is a
@@ -983,26 +988,41 @@ def translatable(P_names, status_of, lock, F, rows, names):
                        "review is translated back")
     return why
 
-HEADING = re.compile(r"^#{1,6}[ \t]+(\S.*?)[ \t]*#*[ \t]*$")
-FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+HEADING = re.compile(r"^ {0,3}#{1,6}[ \t]+(\S.*?)[ \t]*#*[ \t]*$")
 def sections(text, keys):
     """The sections of a Markdown file that are headed by one of `keys`: ({key: body}, what is wrong with the
     file, as a list of sentences). A section starts at a heading line (`#` to `######`) whose text is the key
     and nothing else, plain or between backticks or bold marks, with or without a colon or full stop after it,
     and runs to the next such heading. Other headings are part of the body, with one exception: a heading that
     begins with a key and goes on is reported, because it cannot be told whether it starts that key's section.
-    Lines inside a fenced code block are never headings, and a fence must be closed in the section it is
-    opened in: an open one would turn everything after it on the page into code. A key that heads two sections
-    is reported."""
+
+    The bodies are put on the mathematician's page as they are, so nothing in one may reach past its end. The
+    gate does not try to read Markdown as the programs that show it do, which differ: it takes one strict form
+    and reports the rest. A code block is fenced by a line of three or more backticks or tildes at the very
+    beginning of a line (the opening line may name a language, and with backticks holds no other backtick) and
+    closed by such a line with nothing else on it; any other line that begins with such a mark, after spaces, a
+    quotation mark or a list mark, or inside a code block, is reported. Lines inside a code block are never
+    headings, and a block must be closed in the section it is opened in. A section holds `$$` an even number
+    of times: a displayed formula left open would take in what follows. A key that heads two sections is
+    reported, and so is a key that is underlined (`===`, `---`) to make a heading of it."""
     found, wrong, at, fence = {}, [], None, None
     bare = lambda w: w.strip().strip("`*").rstrip(":.").strip().strip("`*")
-    for line in text.splitlines():
-        m = FENCE.match(line)
+    lines = text.split("\n")
+    for i, line in enumerate(lines):
+        lead = LEAD.match(line).end()
+        mark = re.match(r"`{3,}|~{3,}", line[lead:])
+        after = mark and line[lead + mark.end():]
         if fence:
-            if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence) and not line.strip().strip(fence[0]):
-                fence = None
-        elif m:
-            fence = m.group(1)
+            if mark and mark.group()[0] == fence[0]:
+                if lead == 0 and len(mark.group()) >= len(fence) and not after.strip(" \t\r"):
+                    fence = None
+                else:
+                    wrong.append(f"line {i + 1}, inside a code block, is {FENCE_FORM}")
+        elif mark:
+            if lead == 0 and not (mark.group()[0] == "`" and "`" in after):
+                fence = mark.group()
+            else:
+                wrong.append(f"line {i + 1} is {FENCE_FORM}")
         else:
             h = HEADING.match(line)
             key = h and bare(h.group(1))
@@ -1016,20 +1036,45 @@ def sections(text, keys):
             if h and first in keys:
                 wrong.append(f"the heading `{line.strip()}` begins with {first} and goes on: a section is headed by "
                              f"the name and nothing else (`## {first}`)")
+            if bare(line) in keys and i + 1 < len(lines) and re.fullmatch(r" {0,3}(=+|-+)[ \t\r]*", lines[i + 1]):
+                wrong.append(f"{bare(line)} is made a heading by the line of `{lines[i + 1].strip()[0]}` under it: a "
+                             f"section is headed by a line `## {bare(line)}`")
         if at is not None:
             found[at].append(line)
     if fence and at is not None:        # (no heading is read inside a code block, so it was opened in the last section)
         wrong.append(f"the section for {at} opens a code block (a line of {fence[0] * 3}) and does not close it")
-    return {k: "\n".join(v).strip("\n") for k, v in found.items()}, wrong
+    found = {k: "\n".join(v).strip("\n") for k, v in found.items()}
+    wrong += [f"the section for {k} holds `$$` an odd number of times: a displayed formula is opened and not closed"
+              for k, v in found.items() if v.count("$$") % 2]
+    return found, wrong
 
-NOT_HTML = re.compile(r"(?ms)^ {0,3}(`{3,}|~{3,}).*?^ {0,3}\1[`~]*[ \t]*$|`+[^`\n]*`+|\$\$.*?\$\$|\$[^$\n]*\$")
 def hides(text):
-    """What in a text that is put on the mathematician's page could keep a reader from seeing part of the page:
-    HTML. A comment (`<!--`) swallows what follows it, a `<details>` folds it away, and a Markdown viewer obeys
-    both. Mathematics between `$` and code between backticks are not HTML and are not looked at. Returns the
-    offending piece, or None."""
-    m = re.search(r"<!--|</?[A-Za-z][A-Za-z0-9-]*(?=[\s/>])[^<>]*>|<[!?][A-Za-z]", NOT_HTML.sub(" ", text))
-    return m.group(0)[:30] if m else None
+    """What in a text that is put on the mathematician's page could keep a reader from seeing part of the page,
+    as a phrase for the refusal, or None.
+
+    HTML does: a comment (`<!--`) swallows what follows it, a `<details>` folds it away, and a program that
+    shows Markdown obeys both. Where such a program takes HTML to begin depends on the program, on code spans,
+    on `$` signs and on what stands in the lines before, so the gate does not try to tell: HTML of any kind
+    begins with `<` and then a letter, `/`, `!` or `?`, and a text that holds no `<` followed by one of these
+    holds no HTML, whatever the program. Formulas and code are held to the same; `a < b` with a space is
+    always possible. Two more things are not shown: a line `[name]: target`, which is taken for the target of
+    a link, and characters that do not print, among them line breaks other than the usual one, on which
+    programs disagree."""
+    m = re.search(r"<[A-Za-z/!?]", text)
+    if m:
+        piece = re.split(r"\s", text[m.start():m.start() + 12])[0]
+        return (f"it holds `{piece}`: a `<` with a letter, `/`, `!` or `?` straight after it can be taken for the "
+                "start of HTML, which can hide what follows it on the page; in formulas and in code too, a space "
+                "follows every `<` (`$a < b$`)")
+    m = re.search(r"\r(?!\n)|[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\x85\u2028\u2029]", text)
+    if m:
+        return (f"line {text.count(chr(10), 0, m.start()) + 1} holds a character that does not print (U+{ord(m.group()):04X}), "
+                "which some programs take for the end of a line and others do not")
+    m = re.search(r"(?m)^ {0,3}\[(?:[^\]\n]|\n(?![ \t\r]*\n))*\]:", text)
+    if m:
+        return (f"line {text.count(chr(10), 0, m.start()) + 1} begins with `[…]:`, which a program that shows the page "
+                "takes for the target of a link and does not show; begin the line with another word")
+    return None
 
 def says_nothing(body):
     """Whether a section says nothing: no letter or digit in it."""
@@ -1103,19 +1148,19 @@ def untranslated(P, F, lock, thorough):
         why.append(f"paper {P.id}: {where}/OUTPUT.md does not translate every declaration of TEXT.md once, in a form "
                    "that can be put on the page ("
                    + (f"no section for {', '.join(absent[:6])}{' …' if len(absent) > 6 else ''}" if absent else
-                      wrong[0] if wrong else f"it holds HTML, `{hidden}`, which can hide what follows it on the page")
+                      wrong[0] if wrong else hidden)
                    + "): each has a section of its own, under a heading line of the form `## Def3`, with mathematics "
-                   "between `$` signs and no HTML. Ask the translator for the answer in that form; never write, "
-                   "complete or repair a section yourself")
+                   "between `$` signs, a space after every `<`, and no HTML. Ask the translator for the answer in "
+                   "that form; never write, complete or repair a section yourself")
     quoted, wrong = sections(T.paper, {n for _, n, _ in T.main})
     absent = [n for _, n, _ in T.main if says_nothing(quoted.get(n, ""))]
     hidden = hides(T.paper)
     if absent or wrong or hidden:
         why.append(f"paper {P.id}: {where}/PAPER.md does not quote the paper for every main statement once ("
                    + (f"nothing for {', '.join(absent[:6])}{' …' if len(absent) > 6 else ''}" if absent else
-                      wrong[0] if wrong else f"it holds HTML, `{hidden}`, which can hide what follows it on the page")
+                      wrong[0] if wrong else hidden)
                    + "): under a heading line `## <Lean name>` for each main statement, the paper's own sentence with "
-                   "where it stands, so that the mathematician can find it; no HTML")
+                   "where it stands, so that the mathematician can find it; a space after every `<`, and no HTML")
     return why
 
 PAGE_INTRO = """# The main statements, as the Lean files have them

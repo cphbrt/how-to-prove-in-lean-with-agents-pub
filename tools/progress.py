@@ -247,12 +247,13 @@ def main():
                   "definition has nothing to prove: it counts once it is reviewed, frozen and free of `sorry`).")
         on_file = lambda stem: sum(1 for f in P.dir.glob(stem + "*.md")
                                    if re.fullmatch(stem + r"(-\d+)?\.md", f.name) and check.written(f))
-        referees = sum(1 for f in (P.dir / "second-opinion").rglob("*") if check.written(f))
+        referees = sum(1 for f in (P.dir / "second-opinion").rglob("*")         # (a brief is kept beside each report)
+                       if check.written(f) and not f.name.endswith("-brief.md"))
         final = ("Review reports on file since the last result was proved: "
                  f"final review {on_file('FINAL-REVIEW')}, coverage pass {on_file('COVERAGE')}, skeptical referees {referees}, "
                  f"confirmation round {on_file('CONFIRMATION')}. A report on file says that a review was made, not that "
-                 "what it found is settled; the reviews are over when a confirmation round is on file and nothing is "
-                 "left below." if check.written(P.dir / "FINAL-REVIEW.md") else
+                 "what it found is settled; the reviews are over when the last confirmation round lists nothing about a "
+                 "statement and nothing is left below." if check.written(P.dir / "FINAL-REVIEW.md") else
                  "Final review of the statements: not yet done (it happens after every result is proved).")
         md += [f"## Paper {P.id}", "", "```"]
         md += [f"{label:<{max(map(len, LABELS))}}  {bar(k, P.total)}  {k} of {P.total}  ({pct(k, P.total)})"

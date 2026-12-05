@@ -74,8 +74,9 @@ the mathematician can tell an hour of reviews from a session that has stopped.
 **Every report is a file its author wrote.** A reviewer, referee or translator writes its answer into the file
 you name in its brief, and you copy that file to its place with a command (`cp`). An answer that reaches you
 only as a message would have to be typed out again by you, thousands of words in which a word can change
-unnoticed; if your tool gives you no other way, say so in the first line of the saved file ("typed out by the
-lead from the reviewer's message").
+unnoticed; if your tool gives you no other way, say so at the top of the saved file ("typed out by the lead
+from the reviewer's message"; in the translator's `OUTPUT.md`, whose first line is the `Text version` line, in
+the line under that one).
 
 A confirmation round with no finding about a statement is where the loop stops. It is not a proof that nothing
 is left: in the first run, after four rounds of final review, the skeptical referees still found more.
@@ -87,8 +88,9 @@ personally.
 ## Skeptical referees
 
 A reviewer told "check this is faithful" tends to confirm. A referee told "assume it is wrong and show me" finds
-more. Run this as soon as every claim is proved and the first final review has been acted on: one time, in the
-first round (step 3).
+more. Run this once, in the first round, at step 3: every claim is proved, the first final review and the
+coverage pass are on file, and their findings are not yet acted on (that is step 4, which takes the referees'
+findings with them).
 
 - Split the paper into slices of one section each, plus four cross-cutting slices: the foundational
   definitions on their own; the headline theorem alone, as deeply as possible; the places where the
@@ -120,8 +122,10 @@ first round (step 3).
 > serious first, with exact TeX lines and Lean file:line; then a table, one row per paper item: MATCH / STRONGER /
 > WEAKER / DIFFERENT / MISSING / UNSURE and the reason; then what you did not check.
 
-- Keep their reports, unedited, under `sources/<id>/second-opinion/`, with the brief that was used. A brief
-  stands alone: write it out whole each time, not as "the same as before, except".
+- Keep their reports, unedited, under `sources/<id>/second-opinion/`, each with the brief that was used
+  beside it in a file whose name ends in `-brief.md` (`section-2.md`, `section-2-brief.md`): the progress page
+  counts the files there as referee reports and leaves out those named so. A brief stands alone: write it out
+  whole each time, not as "the same as before, except".
 - **An extra, when it is offered: a different model family**, which misses different things. If, and only if,
   the mathematician has another provider's coding agent installed on this machine AND has told you it may be
   used for this work, run the same slices through it, read-only. Never do this on your own initiative, and never
@@ -193,8 +197,9 @@ or to a definition under it in between makes the gate ask for it again.
    files, not the paper, not `NOTES.md`, the reviews, the results pages or the git history. It may read
    Mathlib's source under `.lake/packages/mathlib/` to look up what a Mathlib name means exactly, and nothing
    else: guessing at a Mathlib definition (which smoothness class `ContDiff ℝ ⊤` is, what a junk value is) is
-   the mistake this allows it to avoid. If your tool can start an agent whose file access is limited to that
-   folder, do that. Its brief, with the two file names filled in:
+   the mistake this allows it to avoid. If your tool can start an agent whose file access is limited to those
+   two folders (`scratch/translator-1/` and `.lake/packages/mathlib/`), do that. Its brief, with the two file
+   names filled in:
 
 > Read the file `scratch/translator-1/TEXT.md` whole.
 > Translate each of the Lean declarations in it into plain mathematics, as a careful textbook would state it. You
@@ -210,8 +215,12 @@ or to a definition under it in between makes the gate ask for it again.
 > you may read Mathlib's source under `.lake/packages/mathlib/`; open no other file. Answer with one section
 > for each declaration, in the order given, every one of them, each under a heading line that is `## ` followed
 > by its placeholder and nothing else (`## Def1`); use no other heading that begins with a placeholder. Write
-> mathematics between `$` signs and use no HTML. Write your answer into the file
-> `scratch/translator-1/OUTPUT.md`, the sections and nothing else, and reply only that it is written.
+> mathematics between `$` signs, displayed formulas between `$$` and `$$`, and use no HTML. Put a space after
+> every `<`, in formulas and in code too (`$a < b$`, never `$a<b$`): the program that takes your answer
+> refuses a `<` with a letter straight after it, because it could be the start of HTML. If you quote Lean, use
+> a block that begins and ends with a line of three backticks at the very start of the line. Write your answer
+> into the file `scratch/translator-1/OUTPUT.md`, the sections and nothing else, and reply only that it is
+> written.
 
 4. **Save the answer as it came**, by a command, under the first line of the text it answers
    (`Text version: …`):
@@ -222,15 +231,17 @@ or to a definition under it in between makes the gate ask for it again.
 
    Do not correct it, shorten it or put names back in it, and do not type it out again. The
    gate looks for the section of every declaration; if one is missing, the headings have another form, or the
-   answer holds HTML or a code block that is not closed, ask the translator again for the whole answer in the
-   form the gate names. Never write, complete or repair a section yourself. If the
+   answer holds something that could hide part of the page (a `<` with a letter straight after it, a code
+   block or a displayed formula that is not closed, a code fence in a list or after spaces), ask the
+   translator again for the whole answer in the form the gate names. Never write, complete or repair a section yourself. If the
    translator misread something, that is a finding about how readable the statement is: say so in `PAPER.md`
    (next step), under that statement, and have a second fresh translator answer the whole text if it matters.
 5. **Quote the paper** in `sources/<id>/back-translation/PAPER.md`: for each main statement a heading line
    `## <its Lean name>`, and under it the paper's own sentence, word for word, with where it stands (the label
    and the TeX line). Quote the TeX as it is, as plain lines (the page marks them as a quotation), with one
-   change so that the formulas show: displayed formulas between `$$` and `$$` in place of `\[ … \]` or an
-   `equation` environment, and no `\label{…}`. A remark of yours may follow the quotation, marked as yours and
+   changes so that the formulas show and nothing is taken for HTML: displayed formulas between `$$` and `$$`
+   in place of `\[ … \]` or an `equation` environment, no `\label{…}`, and a space after every `<`
+   (`$a < b$` where the TeX has `$a<b$`; TeX reads the two alike). A remark of yours may follow the quotation, marked as yours and
    kept to a sentence or two: the author is to read the translation, not your account of it. This file is the
    only text on the page that you write; the headings of its entries are the names `RESULTS.md` gives the
    results, so write those names as the paper has them ("Theorem 2.4"; for a sentence without a number, where
@@ -243,8 +254,13 @@ or to a definition under it in between makes the gate ask for it again.
    the Lean text). It says how many of the paper's statements are on it and names the others, names what was
    left out if the paper was narrowed (`out of scope:`), and names every item of the paper that `RESULTS.md`
    records as `no claim:` or `cited background:`, so that the author sees what was not put into Lean at all.
-   Because both files go on the page as they are, the gate refuses HTML in `OUTPUT.md` and `PAPER.md` (a
-   comment or a `<details>` would hide what follows) and a code block left open. Never edit the page: the gate
+   Because both files go on the page as they are, the gate refuses in `OUTPUT.md` and `PAPER.md` whatever
+   could keep a reader from seeing part of the page. HTML would (a comment or a `<details>` hides what
+   follows), and since programs that show Markdown do not agree on where HTML begins, the gate does not try to
+   tell: it refuses every `<` that has a letter, `/`, `!` or `?` straight after it, in formulas and code as
+   well. It also refuses a code block or a displayed formula left open, a code fence that is not at the very
+   start of its line, a line of the form `[name]: …` (shown by no program: it is taken for the target of a
+   link), and characters that do not print. Never edit the page: the gate
    compares it with what it would write, and `tools/progress.py` rewrites it whenever the paper's list of
    results changes. If a statement changes, the page says, until the new translation is on file, that there is
    nothing to read at present, so the author is never shown a translation of statements that are no longer the
