@@ -114,7 +114,8 @@ Read the document for the stage you are at before acting. Read `docs/2-workflow.
    addresses or account details, in any file, sub-agent report or commit message. Use repository-relative paths.
 13. **The mathematician's own check is tied to what was proved, and the limits are theirs.** The text a
    translator gets for `MAIN-STATEMENTS.md` is the text the gate writes (`python3 tools/check.py <paper>
-   --translate`), never one you prepared; its answer is kept as it came; and the page is first written when the
+   --translate`), never one you prepared; its answer is kept as it came; the page itself is written by the gate
+   from that answer (`python3 tools/check.py --page`) and never by hand; and it is first written when the
    statements are frozen, before the proving, and again at the end (`docs/9-finishing.md`). How fast to go,
    when to stop and how much of the paper to prove are the mathematician's to say (`docs/6-pacing.md`): keep
    to a stopping time or point they set, and leave a result out (`out of scope:`) only on their recorded word,

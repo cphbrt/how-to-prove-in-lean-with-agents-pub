@@ -72,19 +72,24 @@ and each is recorded where a later session will find it. Offer none of them unas
 - **A stopping time.** "Work for three hours", "stop at six", "one session tonight and no more". Work out the
   absolute local date and time now (`date`) and write it under the pace line: `Stop at: 2026-12-05 18:00`.
   Look at the clock before each wave of work and before any item you expect to take long, and start nothing
-  that would run past it. When it is reached, stop as for "stop" (`docs/0-start.md`, B) and say what was done.
-  A later session that finds a `Stop at` time already past removes the line and carries on: the limit was for
-  that sitting.
+  that would run past it: a sub-agent gets, as its own time limit, the time that is left less ten minutes, and
+  none is started in the last twenty minutes. This holds in every phase, the reviews and the set-up included.
+  When the time is reached, stop as for "stop" (`docs/0-start.md`, B) and say what was done. The limit was for
+  that sitting: when the mathematician next says "continue", tell them in one sentence that the stopping time
+  has passed and that you are going on, remove the line, and carry on. (The progress page marks a time that
+  has passed.)
 - **A stopping point.** "Stop when the statements are frozen", "stop when everything is proved", "stop before
   the review rounds". Write `Stop at: statements frozen` (or the point named). At that point stop, with the
-  progress page current, and say what the next phase would be and, from the rate so far, roughly how long it
-  takes. The first of these is the cheapest way to see whether the formalization is right before paying for
-  the proofs: it ends with the first `MAIN-STATEMENTS.md` (`docs/9-finishing.md`).
+  progress page current, and say what the next phase would be and, if there is a rate to go by, roughly how
+  long it takes (before anything is proved there is none: say so, and give the number of results to prove).
+  The first of these is the cheapest way to see whether the formalization is right before paying for
+  the proofs: it ends with the first `MAIN-STATEMENTS.md` (`docs/9-finishing.md`). A point that has been
+  reached is not a standing order: when they say "continue" after it, remove the line and go on.
 - **A part of the paper.** "Only Sections 1 to 3", "only Theorem 1.2 and what it needs". This narrows what
   "finished" means, so it is recorded twice: the mathematician's words, with the date, in
   `sources/<id>/SCOPE.md`; and each result left out as a row of `RESULTS.md` whose Notes begin `out of scope:`
   (`docs/2-workflow.md`, Stage 1). Inventory the whole paper all the same: the rows left out are listed, not
-  forgotten. Whatever an in-scope result needs is in scope, whether or not it was named. Everything that
+  forgotten, and the gate does not call a paper with a `SCOPE.md` finished unless such rows are there. Whatever an in-scope result needs is in scope, whether or not it was named. Everything that
   reports on the paper then says PARTIAL SCOPE and names what was left out. This marker is the mathematician's
   alone: never use it for a result that turned out to be hard, and never propose narrowing the paper to get
   finished.
@@ -117,7 +122,11 @@ than a number.
 Each Lean process that imports Mathlib maps several gigabytes of Mathlib's compiled files, which the operating
 system shares between processes and can drop at will, and needs memory of its own on top: about half a
 gigabyte to compile a small file, more for a long proof, and about 2 GB for `--translate`. A computer with
-16 GB runs the default pace comfortably. With 8 GB, run one compilation at a time: no sub-agents compiling in
-parallel, whatever the pace. If builds are killed, or the gate reports that the kernel replay "did not
+16 GB runs the default pace comfortably. What this computer has is measured, not assumed: `tools/setup.sh`
+prints it, and under 12 GB it says to compile one file at a time. Then: no sub-agents compiling in parallel,
+whatever the pace, and `lake build` itself held to one file at a time, since by default it compiles as many
+files side by side as the computer has cores: write `LEAN_NUM_THREADS=1 lake build`, every time, and say so in
+the handoff so the next session does the same. (The gate measures the memory too and does this for its own
+builds and its kernel replay.) If builds are killed, or the gate reports that the kernel replay "did not
 finish: the system stopped it", memory ran out: close other programs, work one item at a time, and run the
 command again (`docs/7-issues.md`). It says nothing about the proofs.

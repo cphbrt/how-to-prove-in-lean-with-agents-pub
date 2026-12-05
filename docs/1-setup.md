@@ -6,8 +6,10 @@ Read `docs/0-privacy.md` first.
 something fails. The whole thing takes about ten minutes and about 10 GB of
 disk: about 7 GB of Mathlib's prebuilt files in the project folder, about 3 GB for Lean in `~/.elan`, and about
 half a gigabyte of downloaded archives that `lake exe cache get` keeps in `~/.cache/mathlib`. Nothing else is
-written outside the project folder. For memory, see `docs/6-pacing.md` ("Memory"): 16 GB is comfortable, and
-8 GB is enough for one compilation at a time.
+written outside the project folder. The script measures the free disk before it downloads anything and stops,
+with the figures, if what is still missing does not fit; it also prints how much memory the computer has. For
+memory, see `docs/6-pacing.md` ("Memory"): 16 GB is comfortable, and 8 GB is enough for one compilation at a
+time.
 
 **Windows.** Not covered here because it has not been tested. The same tools exist: follow
 <https://lean-lang.org/install/> for Windows (or use WSL and these Linux steps), then continue from step 3.

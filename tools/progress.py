@@ -63,6 +63,14 @@ def age_line(now):
             'open your agent in this folder and say \\"continue\\"."}'
             'else{e.textContent=e.textContent.replace("This page","That was "+ago+". This page")}})()</script>')
 
+def passed(stop):
+    """Whether the time in a `Stop at:` line, written `2026-12-05 18:00`, is in the past; None if it is no time."""
+    m = re.search(r"(\d{4})-(\d\d)-(\d\d)[ T](\d\d?):(\d\d)", stop)
+    try:
+        return m and time.mktime(tuple(map(int, m.groups())) + (0, 0, 0, -1)) < time.time()
+    except (ValueError, OverflowError):
+        return None
+
 def noted(text, word):
     """The line `Pace: …`, `Forecast: …` or `Stop at: …` that the lead keeps at the top of the handoff in NOTES.md."""
     m = re.search(r"(?mi)^[ \t>*-]*\**" + word + r"\**[ \t]*:[ \t]*\**[ \t]*(\S.*)$", text)
@@ -96,12 +104,17 @@ def activity(done, total):
             rows.append((t, d, n))
         except ValueError:
             pass
-    days = {}
+    days, before = {}, {}                           # per day: [hours, the count at its last run]; the count before it
     for (t0, d0, _), (t1, d1, _) in zip(rows, rows[1:]):
         day = time.strftime("%Y-%m-%d", time.localtime(t1))
-        hours, proved = days.get(day, (0.0, 0))
-        days[day] = (hours + (t1 - t0 if t1 - t0 <= GAP else 0) / 3600, proved + max(d1 - d0, 0))
-    return [(day, *days[day]) for day in sorted(days, reverse=True)[:14] if days[day][0] >= 0.05 or days[day][1]]
+        if day not in days:
+            days[day], before[day] = [0.0, d1], d0
+        days[day][0] += (t1 - t0 if t1 - t0 <= GAP else 0) / 3600
+        days[day][1] = d1
+    # (Proved that day: the count at the day's end less the count before it, so that a result which stopped
+    # counting for an hour, while a statement was being corrected, is not counted twice.)
+    return [(day, days[day][0], max(days[day][1] - before[day], 0)) for day in sorted(days, reverse=True)[:14]
+            if days[day][0] >= 0.05 or days[day][1] > before[day]]
 
 def main():
     now = time.strftime("%Y-%m-%d %H:%M %Z")
@@ -133,6 +146,7 @@ def main():
     steps = [n for n, f in decls.items() if f["kind"] == "thm" and f["module"].startswith("Papers")
              and n not in claims and not f["module"].startswith("Papers.Example")]
     lib_done, steps_done = sum(map(proved, lib)), sum(map(proved, steps))
+    state = check.page_state(S, write=True)         # (first: the list below then finds the page as it now is)
     left = check.unfinished(S)
     all_done = ("Nothing that a program can check is left. Before the work is called finished, run "
                 "`python3 tools/check.py --status`: it goes through the same list after replaying every compiled "
@@ -146,23 +160,30 @@ def main():
     note, changed = check.template_line()
     if changed:
         say(note, "warn")
-    if (ROOT / "MAIN-STATEMENTS.md").is_file():
-        say("MAIN-STATEMENTS.md, in this folder, has the main definitions and theorems as the Lean states them, translated "
-            "back into plain mathematics beside your own sentences. Comparing the two is the one check that is yours, and "
-            "the earlier a difference is found the less is spent on it.")
+    if state == "current":
+        shown = "; ".join(f"paper {P.id}: {len(check.main_names(P.dir) or [])} of its {len(P.names)} statements" for P in papers)
+        say("MAIN-STATEMENTS.md, in this folder, has your main definitions and theorems as the Lean states them, translated "
+            "back into plain mathematics, each with your own sentence. Comparing the two is the one check that is yours, "
+            f"and the earlier a difference is found the less is spent on it. It is up to date ({shown}).")
+    elif state == "waiting":
+        say("MAIN-STATEMENTS.md, in this folder, is waiting for a new translation: a main statement, or a definition "
+            "under one, has changed since the last one was made, or none has been made yet. The page says so itself; the "
+            "agent is to have the statements translated again (see \"What is left\").", "warn")
     notes = {P.id: (P.dir / "NOTES.md").read_text(errors="replace") if (P.dir / "NOTES.md").is_file() else "" for P in papers}
     for P in papers:
         pace, forecast, stop = (noted(notes[P.id], w) for w in ("Pace", "Forecast", "Stop at"))
         if pace or forecast or stop:
             say(f"Paper {P.id}. " + (f"Pace: {pace.rstrip(chr(46))}. " if pace else "") + (f"Forecast: {forecast.rstrip(chr(46))}. " if forecast else "")
-                + (f"Asked to stop at: {stop.rstrip(chr(46))}. " if stop else "")
+                + (f"Asked to stop at: {stop.rstrip(chr(46))}{' (that time has passed)' if passed(stop) else ''}. " if stop else "")
                 + "To change the pace, the scope or how long a session runs, say so to the agent "
                   "(\"go slower\", \"work for three hours\", \"stop when the statements are frozen\").")
     worked = activity(sum(P.counts[0] for P in papers), sum(P.total for P in papers))
     if worked:
-        md += ["Working time, from this page's own record (set it beside the usage page of your plan):", ""]
+        md += ["Working time, from this page's own record (set it beside the usage page of your plan; a stretch of more "
+               "than ninety minutes in which no result was finished is not counted, so the true time can be longer):", ""]
         md += [f"- {day}: about {hours:.1f} hours at work, {proved} result(s) proved" for day, hours, proved in worked] + [""]
-        h += ["<p>Working time, from this page's own record (set it beside the usage page of your plan):</p><ul>"]
+        h += ["<p>Working time, from this page's own record (set it beside the usage page of your plan; a stretch of more "
+              "than ninety minutes in which no result was finished is not counted, so the true time can be longer):</p><ul>"]
         h += [f"<li>{day}: about {hours:.1f} hours at work, {proved} result(s) proved</li>" for day, hours, proved in worked] + ["</ul>"]
     def hbar(label, done, total):
         w = 100 * done / total if total else 0

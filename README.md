@@ -61,8 +61,11 @@ says. Do not ask the user to run anything.
 
   The progress page shows the hours the agents have been at work each day, the results proved in them, and a
   forecast of what is left.
-- **Your computer.** A Mac or Linux machine with about 11 GB of free disk. 16 GB of memory is comfortable; with
-  8 GB say "go slower", which keeps it to one compilation at a time.
+- **Your computer.** A Mac or Linux machine with about 11 GB of free disk for the work, and about 8 GB more for
+  an hour at the very end, when everything is built once more in a fresh copy to check it. 16 GB of memory is
+  comfortable; with 8 GB it compiles one file at a time, which is slower. You need not check any of this
+  yourself: the set-up measures the free disk and the memory of your computer, stops before downloading if
+  there is not room, and the agent tells you what it found.
 - **Where your paper goes.** It is sent to the company whose agent you use, as the agent reads it. Look at one
   setting in your account: whether your conversations may be used to train future models (Claude: Settings →
   Privacy; ChatGPT: Settings → Data controls; Google: your account's privacy settings for Gemini).
@@ -117,28 +120,31 @@ you the session has stopped.
   paper means by a second agent that did not write it, on the strongest model your plan offers, and each
   definition is tested on a standard example and on a near-miss. Only statements that pass are frozen, and only frozen
   statements count. At the end, fresh reviewers and deliberately skeptical referees go through everything again,
-  until a round finds nothing.
+  for up to three rounds (more if you ask); if the last round still found something, the cover page says what.
 - **What a finished run establishes.** That every proved Lean theorem follows from Lean's three standard
   axioms: the kernel has checked it. Whether the Lean definitions and statements say what your paper says is
   not something Lean can check. That rests on repeated adversarial review by agents, which catches a great deal
   and can still share blind spots. So there is `MAIN-STATEMENTS.md`: your main definitions and theorems
   as the Lean states them, translated back into plain mathematics by an agent that never saw your paper, beside
-  your own sentences. Comparing the two is the one check that is yours to make. When you describe the result to
+  your own sentences. Comparing the two is the one check that is yours to make. The names on that page are
+  deliberately neutral (`Def3`, `Thm9`): whether `Def3` is your object is for you to judge from what its
+  definition says, not from what the agent called it. When you describe the result to
   others, say that agents wrote the formalization, and link the repository so that the statements can be
   inspected. Before announcing a paper as formally verified, consider asking someone who reads Lean to look at
   the main definitions and statements; they are a small part of the code, and the page has them folded under
   each translation.
 - **What your own check rests on.** The page is worth reading only if it is about the statements that were
-  proved, so the gate ties the two together. The text given to the translator is written by the gate itself
-  from what Lean compiled, not prepared by the agent: every definition under your main statements is in it,
-  spelled out in full, with the names the agent chose replaced by neutral ones so that a name cannot suggest
-  what was meant. The translator's answer is kept as it came. If a main statement, or any definition under it,
-  changes afterwards, the gate reports that the page is out of date and does not call the work finished until
-  the translation has been made again. When it does say finished, it also says how many of your statements
-  were translated back, whether part of the paper was left out, and whether its own program files are still
-  those of this template. What stays on trust: that the agent gave the translator that text and nothing else,
-  and copied the answer to the page without changing it. The agent's instructions require both, and the
-  pieces are on file for anyone to compare (`sources/<id>/back-translation/`).
+  proved, so the gate, not the agent, writes it. The text given to the translator is written by the gate from
+  what Lean compiled: every definition under your main statements is in it, spelled out in full, with the
+  names the agent chose replaced by neutral ones so that a name cannot suggest what was meant. The
+  translator's answer is kept as it came, and the gate puts the page together from it, word for word, with
+  the Lean text under each item; the agent adds only the quotations from your paper. If a main statement, or
+  any definition under it, changes afterwards, the page stops showing the old translation and says that a new
+  one is being made, and the work is not called finished until it is there. The page tells you how many of
+  your statements are on it and names the ones that are not, and says so if part of the paper was left out.
+  What stays on trust: that the agent gave the translator that text and nothing else, and saved the answer
+  without changing it. The agent's instructions require both, and the pieces are on file for anyone to compare
+  (`sources/<id>/back-translation/`).
 - **Pages for you.** When it is done, the top level of the repository has plain-language pages: the main
   statements translated back, what was found in your paper, how to read the Lean statements without knowing
   Lean, how to check everything on your own computer, which results were proved by a different route, and
@@ -172,7 +178,7 @@ you the session has stopped.
 | `Library/` | Definitions and lemmas shared between papers |
 | `sources/<arXiv id>/` | The downloaded paper and what it relies on (not committed); the results table, blueprint, notes, reviews, and the main statements as given to the translator with its answer |
 | `PROGRESS.md`, `progress.html` | Where things stand and what is left |
-| `tools/check.py` | The gate: which results are proved, which are open, whether a statement or a definition under it was altered, what is left before the paper is done; the work queue; and the text of the main statements for the translation back |
+| `tools/check.py` | The gate: which results are proved, which are open, whether a statement or a definition under it was altered, what is left before the paper is done; the work queue; the text of the main statements for the translation back; and `MAIN-STATEMENTS.md`, put together from the translator's answer |
 | `tools/progress.py` | Writes the progress page from what the gate finds |
 | `tools/Facts.lean`, `tools/Replay.lean`, `tools/Text.lean` | What the gate asks Lean: the fingerprints and what each proof rests on, the kernel re-check of every compiled file, and the main statements written out as Lean holds them |
 | `tools/test_check.py` | Tests of the gate: over 300 small projects that it must reject or accept |

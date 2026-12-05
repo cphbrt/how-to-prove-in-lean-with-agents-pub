@@ -52,6 +52,8 @@ in the project folder and say "continue". Everything a later session needs is in
    tool's sandbox or permission setting stops that, ask the user once to allow it, in one plain sentence saying
    what is being installed and where. After this and the folder, ask them for nothing.
 5. **Tell the user**, in plain words and briefly. Say this once; do not wait for a reply:
+   - What the set-up measured: the memory of their computer, and, if it is under 12 GB, that the work will
+     compile one file at a time and so go slower (`docs/6-pacing.md`, "Memory").
    - What is now on their computer: one folder (give the full path) and Lean (about 10 GB, in that folder and in
      `~/.elan`, with about half a gigabyte of downloaded archives in `~/.cache/mathlib`; Lean's installer also
      adds one line to their shell's start-up file so that Lean is found).
@@ -113,9 +115,9 @@ folder it is. Work from inside it, and read `AGENTS.md` first.
 - **"Back it up"**: a private repository, as in A.2.
 - **"What is running on my computer?"**: this session and the helper agents it starts, while it is open.
   Nothing else belongs to this project.
-- **"Remove it"**: tell them the folder to delete (and `~/.elan`, with the line Lean's installer added to their
-  shell's start-up file, if they do not want Lean). Delete it yourself only if they explicitly ask you to, and
-  only that folder.
+- **"Remove it"**: tell them the folder to delete (and, if they do not want Lean: `~/.elan`, the line Lean's
+  installer added to their shell's start-up file, and `~/.cache/mathlib`). Delete it yourself only if they
+  explicitly ask you to, and only that folder.
 - **"Is result X really proved?"**: run the gate (`python3 tools/check.py <id>`) and read its line. Say what
   that means: Lean's kernel has checked the proof of the Lean statement; that the Lean statement says what the
   paper says was judged by reviewing agents, and `MAIN-STATEMENTS.md`, once written, lets them compare for

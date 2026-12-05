@@ -48,7 +48,7 @@ Read these at the start of every session. Keep them current; a later session kno
 | `sources/<id>/REVIEW.md`, `FINAL-REVIEW*.md` | The independent reviews of each statement against the paper; the gate freezes a statement only if `REVIEW.md` has its row |
 | `sources/<id>/reviews/` | Each reviewer's answer as it came, with its brief (`docs/3-statements.md`) |
 | `sources/<id>/main.txt` | The Lean names of the main statements, the ones translated back for the mathematician (`docs/9-finishing.md`) |
-| `sources/<id>/back-translation/` | `TEXT.md`, `LEAN.md`, `NAMES.md` (written only by `tools/check.py <id> --translate`, never edited) and `OUTPUT.md`, the translator's answer as it came |
+| `sources/<id>/back-translation/` | `TEXT.md`, `LEAN.md`, `NAMES.md` (written only by `tools/check.py <id> --translate`, never edited); `OUTPUT.md`, the translator's answer as it came; `PAPER.md`, the paper's own sentence for each main statement, quoted by you. From these `tools/check.py --page` writes `MAIN-STATEMENTS.md` |
 | `sources/<id>/SCOPE.md` | Only if the mathematician asked for a part of the paper: their words, with the date (`docs/6-pacing.md`) |
 | `sources/<id>/second-opinion/` | The skeptical referees' reports, unedited (`docs/9-finishing.md`) |
 | `sources/<id>/REFERENCES.md` | Which other papers and libraries were fetched and why |
@@ -219,12 +219,13 @@ python3 tools/check.py <id> --freeze-all
 **Then, before the proving starts, the mathematician's first look.** Everything after this point is spent on
 proving these statements, so this is when a wrong one is cheapest to find. Follow "The main statements,
 translated back" in `docs/9-finishing.md` now: name the main statements in `sources/<id>/main.txt`, run
-`python3 tools/check.py <id> --translate`, give the text it writes to a fresh translator, and write the first
-`MAIN-STATEMENTS.md` from the answer. Tell the mathematician once that it is there and that reading it against
-the paper is the one check that is theirs; then go on to Stage 4 without waiting. If they asked to stop when
-the statements are frozen (`Stop at:` in the handoff), stop here. From now on the progress page says so
-whenever a main statement or a definition under it has changed since that page was written, and the work is
-not finished until the page is about the final statements.
+`python3 tools/check.py <id> --translate`, give the text it writes to a fresh translator, save the answer, quote
+the paper's sentences, and have the gate write the first `MAIN-STATEMENTS.md` (`python3 tools/check.py --page`).
+Tell the mathematician once that it is there and that reading it against the paper is the one check that is
+theirs; then go on to Stage 4 without waiting. If they asked to stop when the statements are frozen (`Stop at:`
+in the handoff), stop here. From now on, whenever a main statement or a definition under it changes, the
+progress run replaces the translation on that page by a line saying that a new one is being made, and the
+work is not finished until the page holds the final statements.
 
 ## Stage 4. Prove: work the queue
 
