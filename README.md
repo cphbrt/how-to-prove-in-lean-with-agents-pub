@@ -23,6 +23,9 @@ in Lean and had them reviewed, and before it spends days proving them, it puts t
 translated back into ordinary mathematics beside your own sentences, and tells you. Read that page against
 your paper. If a statement is not what you meant, say so: that is the cheapest moment to find out. The work
 does not wait for you, and the page is written again at the end for the statements as they finally stand.
+Open the page in a program that typesets its formulas as they are written, such as the Markdown preview of VS
+Code: its first lines let you check that yours does. The GitHub website does not (it drops the braces of sets
+and the line breaks of matrices from formulas).
 
 **For the agent.** If a user gave you this repository and a paper, read `docs/0-start.md` now and do what it
 says. Do not ask the user to run anything.
