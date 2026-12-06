@@ -108,6 +108,10 @@ make a mathematical claim), in the paper's order:
 | Lemma 2.3 | main.tex:171 | | not started | proof cites [12, Thm 4.1] |
 ```
 
+The `Result` cell is the name of the result as the paper has it. It later heads that result on the page the
+mathematician reads, so write it as plain words ("Theorem 2.4", "Lemma 3 (compactness)"): the gate does not read a
+row whose name holds HTML, a TeX command it does not know or a character that does not print, and says which.
+
 Below it, a second table "Unnumbered assertions", with its own header line and the same columns: every sentence in which the authors
 assert a mathematical fact in their own voice outside a numbered environment (the introduction's claims, the
 sentence after a theorem, the last line of a lemma, remarks that extend a result). These are the items a first pass misses and a

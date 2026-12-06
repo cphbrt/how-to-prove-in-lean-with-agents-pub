@@ -145,8 +145,8 @@ that reading to what was proved:
     page. HTML does (a comment or a `<details>` hides what follows it), and programs that show Markdown do
     not agree on where HTML begins, so no `<` in them has a letter, `/`, `!` or `?` straight after it, in
     formulas and code as well (`$a < b$`). No code block is left open and a code fence stands at the very
-    start of its line; a displayed formula opens with `$$` at the very start of a line and closes with `$$`
-    at the end of one, and `$$` stands nowhere else; no line has the form `[name]: …` (which is not shown),
+    start of its line; a displayed formula is one line that begins and ends with `$$`, between two empty
+    lines, and `$$` stands nowhere else; no line has the form `[name]: …` (which is not shown),
     and every character prints. A formula changes nothing outside itself: the TeX commands in these files
     are among those the gate knows (`TEX`), which define nothing, set no colour and move nothing. A section
     with no word in it counts as missing.
@@ -255,7 +255,10 @@ A row is done only if its `Lean name` cell names at least one Lean name, every n
 claims.txt, and the gate reports each of them PROVED or DEFINED. (Each name stands between backticks; commas,
 semicolons, spaces and `<br>` separate names. A cell with anything else in it, such as a name without
 backticks, a remark or a struck-out name, is not read and its row is not done: remarks belong in `Notes`. An
-empty cell, or one of dashes, names nothing.) A row is left
+empty cell, or one of dashes, names nothing.) The name a row gives its result (the `Result` cell) heads that
+result on the mathematician's page, so it is held to what any text on that page is held to (`hides`): a row
+whose name holds HTML, a TeX command the gate does not know or a character that does not print cannot be read.
+A row is left
 out of the count only if its `Notes` cell begins with the marker `no claim:` or `cited background:` (the words,
 then a colon; or the words alone), and its `Lean name` cell can be read. A sentence that begins with the words
 (`No claims are weakened here`, `Cited background, but the proof here is new`) is no marker. Such a row
@@ -1006,14 +1009,15 @@ def sections(text, keys):
     closed by such a line with nothing else on it; any other line that begins with such a mark, after spaces, a
     quotation mark or a list mark, or inside a code block, is reported. Lines inside a code block are never
     headings, and a block must be closed in the section it is opened in. A displayed formula is held to one
-    form in the same way (DISPLAY_FORM): `$$` opens one at the very beginning of a line and closes it at the
-    end of a line, with no other `$`, no backtick and no empty line between, and no backslash before the
-    closing one. Some programs take `$$` at the start of a line for the start of a block that runs to the next
-    `$$` whatever stands between, others pair `$$` within a paragraph and skip those in code or after a
-    backslash; written in this form, both kinds pair the same two, so no formula takes in what follows it. A
-    `$$` anywhere else, and one in a code block, is reported. A key that heads two sections is reported, and
-    so is a key that is underlined (`===`, `---`) to make a heading of it."""
-    found, wrong, at, fence, formula = {}, [], None, None, None
+    form in the same way (DISPLAY_FORM): one line that begins and ends with `$$`, with no other `$` and no
+    backtick in it and no backslash before the closing `$$`, between two empty lines. The programs differ on
+    everything else: one takes `$$` at the start of a line for the start of a block that runs to the next line
+    ending in `$$`, another to the next line that is `$$` and nothing else, others pair `$$` within a paragraph
+    and skip those in code or after a backslash, and one typesets only a formula that is a paragraph by itself.
+    Written in this form the formula begins and ends in its line for all of them, so none takes in what
+    follows it. A `$$` anywhere else, and one in a code block, is reported. A key that heads two sections is
+    reported, and so is a key that is underlined (`===`, `---`) to make a heading of it."""
+    found, wrong, at, fence = {}, [], None, None
     bare = lambda w: w.strip().strip("`*").rstrip(":.").strip().strip("`*")
     lines = text.split("\n")
     for i, line in enumerate(lines):
@@ -1023,18 +1027,7 @@ def sections(text, keys):
         body = line.rstrip(" \t\r")
         h = None if fence else HEADING.match(line)
         key = h and bare(h.group(1))
-        if formula is not None and key in keys:
-            wrong.append(f"the displayed formula that line {formula + 1} opens with `$$` is not closed before the heading of {key}")
-            formula = None
-        if formula is not None:
-            closes = body.endswith("$$")
-            inner = body[:-2] if closes else body
-            if not body or "$" in inner or "`" in inner or (closes and inner.endswith("\\")) or mark:
-                wrong.append(f"line {i + 1}, in the displayed formula that line {formula + 1} opens, is not as the gate "
-                             f"reads a formula: {DISPLAY_FORM}")
-            if not body or closes:
-                formula = None
-        elif fence:
+        if fence:
             if mark and mark.group()[0] == fence[0]:
                 if lead == 0 and len(mark.group()) >= len(fence) and not after.strip(" \t\r"):
                     fence = None
@@ -1052,12 +1045,11 @@ def sections(text, keys):
                 wrong.append(f"line {i + 1} holds `$$` where the gate cannot be sure what it opens or closes: {DISPLAY_FORM}")
         else:
             if "$$" in line:
-                whole = len(body) > 4 and body.endswith("$$") and body[2:-2].strip()    # (opened and closed in this line)
-                inner = body[2:-2] if whole else body[2:]
-                if not body.startswith("$$") or "$" in inner or "`" in inner or (whole and inner.endswith("\\")):
+                inner = body[2:-2]
+                whole = body.startswith("$$") and body.endswith("$$") and inner.strip(" \t")
+                apart = all(not lines[k].strip(" \t\r") for k in (i - 1, i + 1) if 0 <= k < len(lines))
+                if not whole or "$" in inner or "`" in inner or inner.endswith("\\") or not apart:
                     wrong.append(f"line {i + 1} holds `$$` where the gate cannot be sure what it opens or closes: {DISPLAY_FORM}")
-                elif not whole:
-                    formula = i
             if h and key in keys:
                 at = key
                 if key in found:
@@ -1075,8 +1067,6 @@ def sections(text, keys):
             found[at].append(line)
     if fence and at is not None:        # (no heading is read inside a code block, so it was opened in the last section)
         wrong.append(f"the section for {at} opens a code block (a line of {fence[0] * 3}) and does not close it")
-    if formula is not None:
-        wrong.append(f"the displayed formula that line {formula + 1} opens with `$$` is not closed")
     found = {k: "\n".join(v).strip("\n") for k, v in found.items()}
     return found, wrong
 
@@ -1123,8 +1113,8 @@ def hides(text):
     m = re.search(r"\\[()\[\]]", text)
     if m:
         return (f"it holds `{m.group()}`, which opens or closes a formula for some programs and is a bracket for "
-                "others; a formula stands between `$` signs, a bracket that is text needs no backslash, and after "
-                "the `\\\\` that ends a row of a formula comes a space or the end of the line")
+                "others; a formula stands between `$` signs, a bracket that is text needs no backslash, and no "
+                "bracket follows the `\\\\` that ends a row of a formula")
     for m in re.finditer(r"\\([A-Za-z]+)", text):
         if m.group(1) not in TEX:
             return (f"it holds `{m.group()}`, which is not among the TeX commands the gate lets onto the page. Those "
@@ -1139,10 +1129,12 @@ def hides(text):
                 return (f"it holds `{m.group()}{named.group() if named else ''}`: after `\\begin` and `\\end` "
                         "the gate lets through the environments of LaTeX mathematics only (`aligned`, `cases`, "
                         "`pmatrix` and the like), named between braces straight after")
-    m = re.search(r"\\\\\s*\[\s*-", text)
+    m = re.search(r"\\\\(?:\s|\*|%[^\n]*\n)*\[", text)
     if m:
-        return ("it holds `\\\\[-`, a line break in a formula with a negative space after it, which puts what "
-                "follows on top of what stands above; leave the space out")
+        return ("it holds `\\\\` with `[` as the next thing after it (spaces, a `*` and a `%` comment do not count): "
+                "TeX reads that bracket as a length by which to move the next row, and a negative one puts the row "
+                "on top of what stands above it. Write `\\\\` alone; where a row begins with a bracket, put `{}` "
+                "before the bracket")
     return None
 
 def says_nothing(body):
@@ -1251,6 +1243,18 @@ library of mathematics that Lean proofs are built on; what it defines is not rep
 Read each pair. If a translation says something other than what you meant (a hypothesis you did not make, a
 weaker conclusion, a different object), tell the agent in your own words, for example: "the statement of
 Theorem 2 is not what I meant, because …".
+
+**First check how this page is shown to you.** The formulas are written in TeX, and programs differ in how
+they show them. The next line must show the set of a and b, with its braces, and beside it a column with 1
+above 2:
+
+$$ \\{a, b\\} \\qquad \\begin{pmatrix} 1 \\\\ 2 \\end{pmatrix} $$
+
+If the braces are missing, or 1 and 2 stand side by side, the program you are reading with changes formulas
+before it shows them (the GitHub website does this), and a formula on this page may then not show what was
+written: open the file in a program that shows the line above as described, for example the Markdown preview
+of VS Code. If you see the dollar signs and backslashes themselves, the formulas are not typeset; they are then
+exactly what was written, to be read as TeX.
 """
 
 STATE = {"PROVED": "**Proved.** Lean has checked a proof of this statement, from the standard axioms.",
@@ -1258,7 +1262,9 @@ STATE = {"PROVED": "**Proved.** Lean has checked a proof of this statement, from
 
 def as_text(text):
     """`text` as Markdown that shows it as it is: the name RESULTS.md gives a result is text on the page, so no
-    HTML, formula, link or code comes from it."""
+    HTML, link or code comes from it. A program that typesets formulas after it has read the Markdown takes
+    the backslashes away again and may typeset what stands between two `$`; `results` has held the name to
+    what any text on the page is held to (`hides`), so such a formula can do nothing to the rest of the page."""
     return re.sub(r"([\\`*_{}\[\]#$|~])", r"\\\1", text).replace("&", "&amp;").replace("<", "&lt;")
 
 def as_code(name):
@@ -1723,8 +1729,8 @@ looparrowleft looparrowright lor lozenge lparen lq lrArr lrarr lrcorner lt ltime
 mapsto mathbb mathbbm mathbf mathbin mathcal mathclose mathds mathellipsis mathfrak mathinner mathit mathnormal
 mathop mathopen mathord mathpunct mathrel mathring mathrm mathscr mathsf mathsfit mathsterling mathstrut mathtt max
 mbox measuredangle medspace mho mid middle min minuscolon minuscoloncolon minuso mod models mp mu multimap
-nLeftarrow nLeftrightarrow nRightarrow nVDash nVdash nabla natnums natural ncong ne nearrow neg negmedspace
-negthickspace negthinspace neq newline nexists ngeq ngeqq ngeqslant ngtr ni nleftarrow nleftrightarrow nleq nleqq
+nLeftarrow nLeftrightarrow nRightarrow nVDash nVdash nabla natnums natural ncong ne nearrow neg 
+neq nexists ngeq ngeqq ngeqslant ngtr ni nleftarrow nleftrightarrow nleq nleqq
 nleqslant nless nmid nobreak nobreakspace nolimits nonumber not notag notin notni nparallel nprec npreceq
 nrightarrow nshortmid nshortparallel nsim nsubseteq nsubseteqq nsucc nsucceq nsupseteq nsupseteqq ntriangleleft
 ntrianglelefteq ntriangleright ntrianglerighteq nu nvDash nvdash nwarrow o odot oe oiiint oiint oint omega omicron
@@ -1758,10 +1764,9 @@ xrightharpoonup xrightleftarrows xrightleftharpoons xtofrom xtwoheadleftarrow xt
 """.split())
 TEX_ENVS = frozenset("""array matrix pmatrix bmatrix Bmatrix vmatrix Vmatrix smallmatrix subarray cases dcases rcases
 drcases align aligned split gather gathered alignat alignedat equation multline""".split())
-DISPLAY_FORM = ("a displayed formula begins with `$$` at the very beginning of a line and ends with `$$` at the end "
-                "of that line or of a later one, with no other `$`, no backtick and no empty line between the two, and "
-                "no backslash straight before the closing `$$`; "
-                "the words before and after it stand on the lines above and below")
+DISPLAY_FORM = ("a displayed formula is one line with an empty line above it and below it; the line begins with "
+                "`$$` and ends with `$$` and holds no other `$`, no backtick and no backslash straight before the "
+                "closing `$$` (`$$ a = b $$`; a long formula stays on its one line)")
 FENCE_FORM = ("a code fence (``` or ~~~) the gate cannot be sure of. A code fence starts at the very beginning of "
               "its line (not in a list, in a quotation or after spaces), the line that opens one with backticks has "
               "no other backtick, and the line that closes it has nothing else on it")
@@ -2175,6 +2180,11 @@ def results(pdir):
             notes = " ".join(re.sub(r"[`*]", "", raw[notes_at]).lower().split()).strip("_ ")
             names = names_in(raw[name_at])
             label = plain[label_at] if label_at is not None and len(plain) > label_at else next((c for k, c in enumerate(plain) if k != name_at and c), "")
+            hidden = hides(label)
+            if hidden:              # (the label is one line, so "line 1" is the label)
+                bad.append((i, "a row whose name for the result cannot go on the mathematician's page, where it heads "
+                               "the statement: " + re.sub(r"^line 1 ", "it ", hidden)))
+                continue
             rows.append({"label": label or f"the row at line {i}", "names": names or [], "odd": names is None, "line": i,
                          "notes": notes, "exempt": bool(EXEMPT.match(notes)) and names is not None,
                          "scoped": bool(SCOPED.match(notes)) and names is not None,

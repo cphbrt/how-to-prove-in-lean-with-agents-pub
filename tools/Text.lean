@@ -33,12 +33,16 @@ Lean leaves out of a printed term whatever its elaborator could fill in again. A
 so before a term is printed, in both texts, it is marked wherever what is left out could not be worked out
 from what is printed:
   instances    An instance argument is left out only where it is the one a reader assumes: the one instance
-               resolution finds at that place, and the only candidate in scope. Every other one (the metric
-               of an outer binder where an inner one is in scope, either of two metrics on one type, an
-               instance that an `open scoped` supplied, an instance built from one of two candidates, the
-               library's instance where a variable in scope provides one of its own: the usual distance of
-               `ℝ` under `(m : MetricSpace ℝ)`) is printed in full, with `@`. Otherwise `dist x y = dist x y`
-               can be a statement about two different metrics.
+               resolution finds for the class the function asks for at that place, and the only candidate
+               in scope. Every other one (the metric of an outer binder where an inner one is in scope,
+               either of two metrics on one type, an instance that an `open scoped` supplied, an instance
+               built from one of two candidates, the library's instance where a variable in scope provides
+               one of its own: the usual distance of `ℝ` under `(m : MetricSpace ℝ)`, and the distance of
+               `ℝ × ℝ` built from it; an instance where a rule of lower priority would use a variable in
+               scope) is printed in full, with `@`. Otherwise `dist x y = dist x y` can be a statement about
+               two different metrics. The class is the one asked for, not the one the instance says it is
+               of: the order of `ℕᵒᵈ` fits where an order of `ℕ` is asked for, the two types being the same
+               by definition, and `1 ≤ 0` with it is a true statement that must not be printed so.
   implicits    An implicit argument is left out only where a reader who matches the type a function asks of
                an argument with the type that argument is printed with gets it, and gets the term that is
                there, as written: equal after unfolding is not enough, since `Fin (id 3 + 1)` read as
@@ -125,6 +129,8 @@ structure Ctx where
   anon : Bool
   /-- Every declaration in the project's own files. -/
   ours : Std.HashSet Name
+  /-- What `expected` has answered so far. -/
+  asked : IO.Ref (Std.HashMap (Expr × Expr × Array FVarId) Bool)
 
 abbrev M := ReaderT Ctx MetaM
 
@@ -329,6 +335,20 @@ def readOff (f : Expr) (args : Array Expr) (j : Nat) (open_ : Array Nat) (agains
       open_.filterM fun k => do sameTerm (← instantiateMVars vals[k]!) args[k]!    -- (an unknown left in it is not the term)
   catch _ => return #[]
 
+/-- The types `f` asks of `args`, each with the arguments before it filled in. What stands at a place is read
+as what the function asks for there, not as what the term that was put there says of itself: where `LE ℕ` is
+asked for, an instance of `LE (OrderDual ℕ)` is accepted, the two types being the same by definition, and
+`1 ≤ 0` printed with it is read as the usual order of `ℕ`. -/
+def askedTypes (f : Expr) (args : Array Expr) : MetaM (Array Expr) := do
+  let mut type ← inferType f
+  let mut out := #[]
+  for a in args do
+    unless type.isForall do type ← whnf type
+    let .forallE _ d b _ := type | throwError "more arguments than the type has"
+    out := out.push d
+    type := b.instantiate1 a
+  return out
+
 /-- The type of the instance a reader assumes for the class `cls` (an application of a class to its
 arguments): the type that the instance resolution finds has by itself. Resolution leaves the outputs of a
 class open while it searches (`HAdd (Fin 4) (Fin 4) ?γ`) and only then compares, so for `HAdd (Fin 4) (Fin 4)
@@ -348,10 +368,11 @@ def Shape.confirmed (s : Shape) (f : Expr) (args : Array Expr) : MetaM Shape := 
   if n > args.size then return s
   let mut deps := #[]
   let mut outs := #[]
+  let asks ← try askedTypes f args catch _ => pure #[]
   for j in [0:n] do
     if s.kinds[j]! == .instImplicit then
       deps := deps.push s.deps[j]!
-      let got ← readOff f args j (s.outs[j]!.filter s.implicit) (do assumedInstanceType (← instantiateMVars (← inferType args[j]!)))
+      let got ← readOff f args j (s.outs[j]!.filter s.implicit) (do assumedInstanceType (← instantiateMVars asks[j]!))
       outs := outs.push (s.outs[j]!.filter fun i => !s.implicit i || got.contains i)
     else
       let got ← readOff f args j (s.deps[j]!.filter s.implicit) (do instantiateMVars (← inferType args[j]!))
@@ -467,16 +488,30 @@ partial def evident (known : Known) (e : Expr) : MetaM Bool := do
     return (Array.range s.kinds.size).all fun i => !s.implicit i || det[i]! || !s.inResult[i]!
   | _ => return true
 
-/-- Whether the instance argument `a` is the one a reader assumes. That is the case if it is the one instance
-resolution finds for its type, here, with nothing opened, and if no second candidate is in scope: where it
-comes from a variable (`[MetricSpace X]`, or a metric bound by a quantifier), taking that variable away must
-leave nothing that could stand in its place, neither another variable nor an instance of the library; and
-where it is an instance of the library, no variable in scope may provide another once it is taken away. An
-instance of `Decidable` always passes: which one an `if` uses does not change its value, and Lean's own choice
-(`Classical.propDecidable` under `open Classical`) says nothing. -/
-def expected (a : Expr) : MetaM Bool := do
+/-- The instance `a`, asked for as a `type`, and every instance it is built from, each with the type asked of
+it where it stands. -/
+partial def instancesIn (a type : Expr) : MetaM (Array (Expr × Expr)) := do
+  let mut out := #[(a, type)]
+  let args := a.getAppArgs
+  if args.isEmpty then return out
   try
-    let type ← inferType a
+    let infos := (← getFunInfoNArgs a.getAppFn args.size).paramInfo
+    let asked ← askedTypes a.getAppFn args
+    for h : i in [0:args.size] do
+      if infos[i]?.any (·.isInstImplicit) then out := out ++ (← instancesIn args[i] asked[i]!)
+  catch _ => pure ()
+  return out
+
+/-- Whether the instance argument `a`, which stands where a `type` is asked for, is the one a reader assumes.
+That is the case if it is the one instance resolution finds for that type, here, with nothing opened, and if
+no second candidate is in scope: where it comes from a variable (`[MetricSpace X]`, or a metric bound by a
+quantifier), taking that variable away must leave nothing that could stand in its place, neither another
+variable nor an instance of the library; and no variable in scope may provide another in place of an instance
+of the library that it uses, or of a rule by which it is built. An instance of `Decidable` always passes:
+which one an `if` uses does not change its value, and Lean's own choice (`Classical.propDecidable` under
+`open Classical`) says nothing. -/
+def expectedOf (a type : Expr) : MetaM Bool := do
+  try
     if ← forallTelescopeReducing type fun _ body => return body.getAppFn.isConstOf ``Decidable then return true
     let some found ← synthInstance? type | return false
     unless ← withNewMCtxDepth <| isDefEq found a do return false
@@ -489,13 +524,15 @@ def expected (a : Expr) : MetaM Bool := do
       let others := local_.filter fun li => !gone.contains li.fvar.fvarId!
       if let some other ← withReader (fun c => { c with localInstances := others }) <| synthInstance? type then
         unless ← withNewMCtxDepth <| isDefEq other a do return false    -- (the same thing under another name, a `have`, passes)
-    unless used.isEmpty do return true
+    if local_.isEmpty then return true
     -- An instance of the library, or of this project, that resolution prefers to what a variable in scope
     -- provides (`dist x y` on `ℝ` under `(m : MetricSpace ℝ)` is the usual distance, not that of `m`). A
-    -- reader who sees the variable takes it to be the one used. First the plain case: a variable whose
+    -- reader who sees the variable takes it to be the one used. First the plain case, for the instance and
+    -- for every instance inside it (the distance of `ℝ × ℝ` is built from that of `ℝ`): a variable whose
     -- structure holds what is asked for, as a metric space holds a distance.
     let env ← getEnv
-    if let .const target _ := type.getAppFn then
+    for (part, asked) in ← instancesIn a type do
+      let .const target _ := asked.getAppFn | continue
       for li in local_ do
         let .const cls _ := (← whnfR (← instantiateMVars (← inferType li.fvar))).getAppFn | continue
         let some path := (if cls == target then some [] else getPathToBaseStructure? env target cls) | continue
@@ -505,34 +542,37 @@ def expected (a : Expr) : MetaM Bool := do
           check e'
           return e'
         let some held ← (try some <$> path.foldlM step li.fvar catch _ => pure none) | continue
-        if ← withNewMCtxDepth <| isDefEq (← inferType held) type then
-          unless ← withNewMCtxDepth <| isDefEq held a do return false
-    -- Then whatever else a variable could do. Where one could matter (its type is about nothing that the
-    -- instance's type does not hold), the instances `a` is built from are taken away, and what resolution
-    -- finds then must be the same thing again; so on, a few times.
-    let inType := (collectFVars {} type).fvarIds
-    let near ← local_.anyM fun li => do
-      return (collectFVars {} (← instantiateMVars (← inferType li.fvar))).fvarIds.all inType.contains
-    unless near do return true
-    let leaves (e : Expr) : MetaM (Array Name) := e.getUsedConstants.filterM fun c => do
-      unless Meta.isInstanceCore env c do return false
-      let some ci := env.find? c | return false
-      forallTelescope ci.type fun xs _ => xs.allM fun x => return (← x.fvarId!.getBinderInfo) != .instImplicit
-    let mut gone : Array Name := #[]
-    let mut now := a
-    for _ in [0:4] do
-      let more := (← leaves now).filter (!gone.contains ·)
-      if more.isEmpty then return true
-      gone := gone ++ more
-      let other? ← withoutModifyingEnv do
-        modifyEnv fun env => Meta.instanceExtension.modifyState env fun s => gone.foldl (·.eraseCore ·) s
-        resetSynthInstanceCache
-        try synthInstance? type finally resetSynthInstanceCache
-      let some other := other? | return true
-      unless ← withNewMCtxDepth <| isDefEq other a do return false
-      now := other
+        if ← withNewMCtxDepth <| isDefEq (← inferType held) asked then
+          unless ← withNewMCtxDepth <| isDefEq held part do return false
+    -- Then whatever else a variable could do: by a rule of lower priority than the one resolution took, or
+    -- in place of an instance of the library. Each instance and each rule that `a` is made of is taken away
+    -- in turn, and what resolution finds without it must be the same thing again; that is followed a few
+    -- steps, taking away as well what was found in its place (not the rest of `a`, which what was found
+    -- still uses: without that, nothing would be found at all).
+    let rules (e : Expr) : Array Name := e.getUsedConstants.filter (Meta.isInstanceCore env)
+    let mine := rules a
+    for first in mine do
+      let mut gone := #[first]
+      for _ in [0:3] do
+        let other? ← withoutModifyingEnv do
+          modifyEnv fun env => Meta.instanceExtension.modifyState env fun s => gone.foldl (·.eraseCore ·) s
+          resetSynthInstanceCache
+          try synthInstance? type finally resetSynthInstanceCache
+        let some other := other? | break
+        unless ← withNewMCtxDepth <| isDefEq other a do return false
+        let more := (rules other).filter fun r => !gone.contains r && !mine.contains r
+        if more.isEmpty then break
+        gone := gone ++ more
     return true
   catch _ => return false
+
+/-- `expectedOf`, asked once for each instance, type and set of variables in scope. -/
+def expected (a type : Expr) : M Bool := do
+  let key := (a, type, (← getLocalInstances).map (·.fvar.fvarId!))
+  if let some known := (← (← read).asked.get)[key]? then return known
+  let answer ← expectedOf a type
+  (← read).asked.modify (·.insert key answer)
+  return answer
 
 mutual
 /-- `e` with marks on what Lean would otherwise not print and a reader could not work out (see the head of
@@ -588,11 +628,12 @@ partial def mark (known : Known) (e : Expr) : M Expr := do
     -- any printed argument. One that is not shows in the type of the whole, which is then printed, or else the
     -- application is printed with all its arguments; so it is for an instance other than the expected.
     let det := s.determined ((Array.range n).map explicit) base
+    let asks ← try askedTypes f args catch _ => pure #[]
     let mut odd := false
     let mut ascribe := false
     let mut usual := #[]
     for h : i in [0:args.size] do
-      let ok ← if s.kinds[i]? == some .instImplicit then expected args[i] else pure true
+      let ok ← if s.kinds[i]? == some .instImplicit then expected args[i] (asks[i]?.getD (← inferType args[i])) else pure true
       usual := usual.push ok
       if !ok || (s.implicit i && !det[i]! && !s.inResult[i]!) then odd := true
       if s.implicit i && !det[i]! && s.inResult[i]! then ascribe := true
@@ -953,7 +994,7 @@ unsafe def main (args : List String) : IO UInt32 := do
         if (derived? env n).isSome then continue
         if let some text ← item n then out := out.push (n, text)
       return out
-    let (out, _, _) ← (act.run { names, anon, ours := ourConsts.foldl (·.insert ·) {} }).toIO ctxCore { env }
+    let (out, _, _) ← (act.run { names, anon, ours := ourConsts.foldl (·.insert ·) {}, asked := ← IO.mkRef {} }).toIO ctxCore { env }
     return out
   let join (items : Array (Name × String)) (anon : Bool) : String := Id.run do
     let mut out := ""

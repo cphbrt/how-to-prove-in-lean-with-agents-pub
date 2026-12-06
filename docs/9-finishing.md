@@ -215,11 +215,11 @@ or to a definition under it in between makes the gate ask for it again.
 > you may read Mathlib's source under `.lake/packages/mathlib/`; open no other file. Answer with one section
 > for each declaration, in the order given, every one of them, each under a heading line that is `## ` followed
 > by its placeholder and nothing else (`## Def1`); use no other heading that begins with a placeholder. Write
-> mathematics between `$` signs and use no HTML. A displayed formula begins with `$$` at the very start of a
-> line and ends with `$$` at the end of that line or of a later one, with no other `$`, no backtick and no
-> empty line inside it; the words before and after it go on the lines above and below. In formulas use only
-> the usual commands of LaTeX mathematics: define no commands (`\newcommand`, `\def`), set no colours, and
-> space nothing by a length (`\hspace`, `\kern`, `\\[2pt]`). Put a space after
+> mathematics between `$` signs and use no HTML. A displayed formula is one line with an empty line above it
+> and below it: the line begins with `$$` and ends with `$$` and holds no other `$` and no backtick
+> (`$$ a = b $$`; a long formula stays on its one line). In formulas use only the usual commands of LaTeX
+> mathematics: define no commands (`\newcommand`, `\def`), set no colours, space nothing by a length
+> (`\hspace`, `\kern`), and put no bracket after the `\\` that ends a row (`\\[2pt]`). Put a space after
 > every `<`, in formulas and in code too (`$a < b$`, never `$a<b$`): the program that takes your answer
 > refuses a `<` with a letter straight after it, because it could be the start of HTML. If you quote Lean, use
 > a block that begins and ends with a line of three backticks at the very start of the line. Write your answer
@@ -236,16 +236,17 @@ or to a definition under it in between makes the gate ask for it again.
    Do not correct it, shorten it or put names back in it, and do not type it out again. The
    gate looks for the section of every declaration; if one is missing, the headings have another form, or the
    answer holds something that could hide part of the page (a `<` with a letter straight after it, a code
-   block that is not closed, a code fence in a list or after spaces, a `$$` that is not at the start or the
-   end of a line, a TeX command the gate does not know), ask the translator again for the whole answer in the form the gate names. Never write, complete or repair a section yourself. If the
+   block that is not closed, a code fence in a list or after spaces, a displayed formula that is not one line
+   between two empty lines, a TeX command the gate does not know), ask the translator again for the whole answer in the form the gate names. Never write, complete or repair a section yourself. If the
    translator misread something, that is a finding about how readable the statement is: say so in `PAPER.md`
    (next step), under that statement, and have a second fresh translator answer the whole text if it matters.
 5. **Quote the paper** in `sources/<id>/back-translation/PAPER.md`: for each main statement a heading line
    `## <its Lean name>`, and under it the paper's own sentence, word for word, with where it stands (the label
    and the TeX line). Quote the TeX as it is, as plain lines (the page marks them as a quotation), with these
-   changes so that the formulas show and nothing is taken for HTML: a displayed formula between `$$` at the
-   very start of a line and `$$` at the end of a line (in place of `\[ … \]` or an `equation` environment),
-   with no `$`, backtick or empty line inside it; no `\label{…}`, and the paper's own commands written out
+   changes so that the formulas show and nothing is taken for HTML: a displayed formula on one line that
+   begins and ends with `$$`, with an empty line above it and below it (in place of `\[ … \]` or an
+   `equation` environment, however many lines it has in the paper), with no other `$` and no backtick in it;
+   no `\label{…}`, no bracket after a `\\`, and the paper's own commands written out
    (`\mathbb{R}` where the paper has `\R`: the gate lets through the usual commands of LaTeX mathematics
    and nothing that defines a command, sets a colour or moves what it prints); and a space after every `<`
    (`$a < b$` where the TeX has `$a<b$`; TeX reads the two alike). A remark of yours may follow the quotation, marked as yours and
@@ -265,9 +266,12 @@ or to a definition under it in between makes the gate ask for it again.
    could keep a reader from seeing part of the page. HTML would (a comment or a `<details>` hides what
    follows), and since programs that show Markdown do not agree on where HTML begins, the gate does not try to
    tell: it refuses every `<` that has a letter, `/`, `!` or `?` straight after it, in formulas and code as
-   well. It also refuses a code block or a displayed formula left open, a code fence that is not at the very
-   start of its line, a line of the form `[name]: …` (shown by no program: it is taken for the target of a
-   link), and characters that do not print. Never edit the page: the gate
+   well. It also refuses a code block left open, a code fence that is not at the very start of its line, a
+   displayed formula in any form but the one above (one line, alone between two empty lines: the one form
+   that the programs tried, among them VS Code's preview and the GitHub website, all take for the same
+   formula), a line of the form `[name]: …` (shown by no program: it is taken for the target of a link), and
+   characters that do not print. The names of the results in `RESULTS.md` head the entries of the page and
+   are held to the same rules, where that file is read. Never edit the page: the gate
    compares it with what it would write, and `tools/progress.py` rewrites it whenever the paper's list of
    results changes. If a statement changes, the page says, until the new translation is on file, that there is
    nothing to read at present, so the author is never shown a translation of statements that are no longer the
@@ -279,7 +283,9 @@ or to a definition under it in between makes the gate ask for it again.
    a page whose statements have changed, or the same statements as before. The first time, tell them in two
    sentences: that `MAIN-STATEMENTS.md` now holds their main statements as the Lean has them, that reading it
    against the paper now is the cheapest moment to catch a wrong statement, and that the work goes on
-   meanwhile. When the statements on it have changed, tell them in one sentence that the page is new and which
+   meanwhile; and that the page is to be opened in a program that typesets its formulas correctly (the
+   Markdown preview of VS Code does; the GitHub website drops braces and row breaks from formulas), which the
+   line of formulas at the top of the page lets them check. When the statements on it have changed, tell them in one sentence that the page is new and which
    entries changed or were added: they may have read the old one. Do not wait for an answer. If they report a
    difference, it is a statement-review finding of the highest priority.
 
