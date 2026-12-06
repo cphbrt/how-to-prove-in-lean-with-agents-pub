@@ -271,10 +271,11 @@ or to a definition under it in between makes the gate ask for it again.
    that the programs tried, among them VS Code's preview and the GitHub website, all take for the same
    formula), a line of the form `[name]: …` (shown by no program: it is taken for the target of a link), and
    characters that do not print. Whatever else goes on the page is held to plain forms where it is read: the
-   names of the results in `RESULTS.md` (plain words, no `$`, no backslash), the names of the claims (no
-   backtick, no character that does not print), the name of the paper's folder (letters, digits, `.`, `_`,
-   `-`), and the text Lean printed (no character that does not print, and no name with a line break in it
-   that would end the code block the text is shown in). Never edit the page: the gate
+   names of the results in `RESULTS.md` (plain words, no `$`, no backslash), the names of the claims and of
+   every declaration under a main statement (no backtick, no character that does not print), the name of the
+   paper's folder (letters, digits, `.`, `_`, `-`), and the text Lean printed (no character that does not
+   print, and no name with a line break in it, of a declaration or of a variable: Lean takes one between
+   `«` and `»`, and the gate refuses it). Never edit the page: the gate
    compares it with what it would write, and `tools/progress.py` rewrites it whenever the paper's list of
    results changes. If a statement changes, the page says, until the new translation is on file, that there is
    nothing to read at present, so the author is never shown a translation of statements that are no longer the

@@ -929,13 +929,21 @@ def written_out(F, names):
                  "docs/7-issues.md.)")
     rows = [tuple(w[1:]) for w in (l.split(" ", 4) for l in lines) if w[0] == "NAME" and len(w) == 5]
     anon, real = (d / "text.anon").read_text(), (d / "text.real").read_text()
-    # A name may hold a line break (`«a⏎b»`), and Lean prints it as one. The text is shown in a code block, with
-    # a line `-- name` over each declaration: no line of a name may end that block or pass for such a line.
-    if re.search(r"(?m)^[ \t]*(?:`{3,}|~{3,})", real + "\n" + anon) or len(items_of(real)) != len(items_of(anon)):
-        sys.exit("Could not write out the statements: a name in the Lean source holds a line break, and the text Lean "
-                 "printed with it has a line that would end the code block the text is shown in, or one that reads as "
-                 "the heading of another declaration. Nothing was written. Rename what is named so (a declaration or "
-                 "a variable): a name is written on one line.")
+    # A name is written on one line. Lean takes a line break in a name (`«a⏎b»`) and prints it as one: such a
+    # name would not end on its line of the printer's answer (its `«` is then without a `»`, and what follows
+    # could pass for a line about another declaration: the lines must be those asked for, one for each, in
+    # order), and in the text it could end the code block the text is shown in, pass for the heading of
+    # another declaration, or put any line it likes under one. The printer says where a variable is named so.
+    cut = [name for _, _, _, name in rows if name.count("«") != name.count("»")]
+    inside = [l.split(" ", 1)[1] for l in lines if l.startswith("BREAK ")]
+    if (cut or inside or [token for _, _, token, _ in rows] != order or len(items_of(real)) != len(items_of(anon))
+            or re.search(r"(?m)^[ \t]*(?:`{3,}|~{3,}[ \t]*$)", real + "\n" + anon)):
+        where = (f"the declaration whose name begins {cut[0]!r}" if cut else
+                 f"a variable in {inside[0]}" if inside else "a declaration or a variable")
+        sys.exit("Could not write out the statements: a name in the Lean source holds a line break "
+                 f"({where}). A name is written on one line: with a line break in it, the text Lean prints could show "
+                 "a line that is not there, to the translator and on the mathematician's page. Nothing was written. "
+                 "Rename what is named so.")
     m = unprinting(real)              # (the other text is this one with names replaced: it holds nothing more)
     if m:
         text = "\n" + real + "\n"           # (each declaration is under a line `-- its name`, the first one too)
@@ -945,6 +953,15 @@ def written_out(F, names):
                  f"does not print (U+{ord(m.group()):04X}). Such a character hides in the text or changes the order in "
                  "which a line is shown, to the translator and on the mathematician's page, so nothing was written. "
                  "It stands in a name or in a string of the Lean source: write the source without it.")
+    # Every name that is shown goes into NAMES.md and onto the page as it is, the names of the definitions
+    # under a claim too: each is held to what a claim's own name is held to (`claim_names`).
+    odd = [name for _, _, _, name in rows if not is_name(name)]
+    if odd:
+        sys.exit(f"Could not write out the statements: {odd[0]!r} cannot be shown as a Lean name"
+                 + (f" (and {len(odd) - 1} more)" if len(odd) > 1 else "") + ". It is the name of a declaration under a "
+                 "main statement, or of a field or constructor of one, and goes on the mathematician's page as it is: "
+                 "a name that holds a backtick or two spaces in a row cannot. Nothing was written. Rename the "
+                 "declaration.")
     return anon, real, rows, below
 
 def items_of(body):
@@ -990,12 +1007,42 @@ def translation(F, names):
              + "".join("| `{}` | `{}` | {} |\n".format(of[F.claims[n]["name"]], bar(n), ", ".join(
                  f"`{ph}`" for ph in written if ph != of[F.claims[n]["name"]] and ph in {of.get(t) for t in below[n]})
                  or "nothing of this project") for n in names))
-    return version, {"TEXT.md": head + LEGEND + "\n\n" + fence(anon),
-                     "LEAN.md": head + "The same declarations under this project's own names, as Lean holds them. Written by "
-                                "`tools/check.py --translate`; do not edit.\n\n" + fence(real),
-                     "NAMES.md": head + "Which name each placeholder of TEXT.md stands for, and which declarations each main "
-                                 "statement rests on. Not for the translator. Written by `tools/check.py --translate`; do "
-                                 "not edit.\n\n" + table + "\n" + rests}
+    # The page is made from NAMES.md as it is read back from the file. A name can pass for a Lean name and
+    # still make a table that the gate will not read (a backslash before a bar, `<!--`): then the page would
+    # never be written, with no word of why. So what was written is read here, once, before anything is on file.
+    files = {"TEXT.md": head + LEGEND + "\n\n" + fence(anon),
+             "LEAN.md": head + "The same declarations under this project's own names, as Lean holds them. Written by "
+                        "`tools/check.py --translate`; do not edit.\n\n" + fence(real),
+             "NAMES.md": head + "Which name each placeholder of TEXT.md stands for, and which declarations each main "
+                         "statement rests on. Not for the translator. Written by `tools/check.py --translate`; do "
+                         "not edit.\n\n" + table + "\n" + rests}
+    if names_listed(files["NAMES.md"]) is None:
+        lost = [name for name in [name for _, _, _, name in rows] + list(names)
+                if (names_listed(f"| Placeholder | Name in Lean | What it is |\n|---|---|---|\n| `x` | `{bar(name)}` | y |\n")
+                    or ({}, []))[0] != {"x": name}]
+        sys.exit("Could not write out the statements: " + (", ".join(repr(n) for n in dict.fromkeys(lost[:5])) or "a name")
+                 + " cannot be written into the table of names (sources/…/back-translation/NAMES.md) so that it is read "
+                 "back as it is: a backslash before a bar, or the beginning of an HTML comment, in a name between `«` and "
+                 "`»`. Nothing was written. Rename the declaration.")
+    return version, files
+
+def names_listed(text):
+    """What a NAMES.md says, read as the gate reads any table: ({placeholder: Lean name}, [(placeholder of a
+    main statement, its Lean name, [placeholders it rests on])]); None if the gate cannot be sure how to read
+    the file."""
+    cell = lambda c: c.strip().strip("`").replace("\\|", "|")
+    name, main = {}, []
+    listed, unread = tables(text)
+    if unread:
+        return None
+    for t in listed:
+        heads = [column(c) for c in t.head]
+        for _, raw in t.rows:
+            if heads[:1] == ["placeholder"] and len(raw) >= 2:
+                name[cell(raw[0])] = cell(raw[1])
+            elif heads[:1] == ["main statement"] and len(raw) >= 3:
+                main.append((cell(raw[0]), cell(raw[1]), re.findall(r"`([^`]+)`", raw[2])))
+    return name, main
 
 def translatable(P_names, status_of, lock, F, rows, names):
     """Why the main statements cannot be written out yet, as a list of reasons; empty when they can."""
@@ -1179,18 +1226,10 @@ def on_file(P):
     if m.group(1).split("-")[1] != text_hash(fenced(have["TEXT.md"]), fenced(have["LEAN.md"])):
         return None                                 # (one of the two texts is not the text of this version)
     anon, real = items_of(fenced(have["TEXT.md"])), items_of(fenced(have["LEAN.md"]))
-    cell = lambda c: c.strip().strip("`").replace("\\|", "|")
-    name, main = {}, []
-    listed, unread = tables(have["NAMES.md"])
-    if unread or len(anon) != len(real):
+    listed = names_listed(have["NAMES.md"])
+    if listed is None or len(anon) != len(real):
         return None
-    for t in listed:
-        heads = [column(c) for c in t.head]
-        for _, raw in t.rows:
-            if heads[:1] == ["placeholder"] and len(raw) >= 2:
-                name[cell(raw[0])] = cell(raw[1])
-            elif heads[:1] == ["main statement"] and len(raw) >= 3:
-                main.append((cell(raw[0]), cell(raw[1]), re.findall(r"`([^`]+)`", raw[2])))
+    name, main = listed
     read = lambda f: (d / f).read_text(errors="replace") if (d / f).is_file() else ""
     if any(ph not in name for ph, _ in anon) or any(ph not in dict(anon) for ph, _, _ in main):
         return None

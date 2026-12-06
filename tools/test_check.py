@@ -4700,7 +4700,7 @@ class Text(GateTest):
         # resolution finds, which is always rules applied to rules, and no longer off the term as written:
         # that one can also hide them behind a `fun`.
         names = ["U.family", "U.familyOf", "U.familyAlone", "U.viaAlias", "U.viaAliasAlone", "U.field", "U.fieldAlone", "U.behindFun",
-                 "U.behindFunAlone", "U.aliasInScope", "U.otherFamily", "U.otherField"]
+                 "U.behindFunAlone", "U.aliasInScope", "U.otherFamily", "U.otherField", "U.underFun"]
         p = self.project(Project({"Papers/U/Statements.lean": """            import Lean
             namespace U
             class Dst (X : Type) where
@@ -4742,6 +4742,10 @@ class Text(GateTest):
             theorem otherFamily (f g : Bool → Nat) : @Dst.d (Bool → Nat) piOther f g = 0 := sorry
             def twist [PMtr Nat] : PMtr (Nat × Nat) := { d := fun _ _ => 5, p := 0 }
             theorem otherField (p q : Nat × Nat) : @Dst.d (Nat × Nat) (firstField% (twist : PMtr (Nat × Nat))) p q = 0 := sorry
+            def Rev : Type := Nat
+            instance revLE : LE Rev := ⟨fun a b => @LE.le Nat instLENat b a⟩
+            theorem underFun (f g : {n : Nat // @LE.le Nat revLE n 0} → Nat) :
+                @Dst.d ({n : Nat // @LE.le Nat revLE n 0} → Nat) piOther f g = 0 := sorry
             theorem behindFunAlone (p q : Nat × Nat) :
                 @Dst.d (Nat × Nat) ((fun (_ : Unit) => (inferInstance : PMtr (Nat × Nat)).toDst) ()) p q = 0 := sorry
             end U
@@ -4775,7 +4779,11 @@ class Text(GateTest):
                 # instance a reader assumes: `@U.piOther … fun i ↦ U.PMtr.toDst` would leave open of which type
                 "theorem U.otherFamily : ∀ (f g : Bool → Nat), @U.Dst.d (Bool → Nat) "
                 "(@U.piOther Bool (fun (a : Bool) ↦ Nat) fun (i : Bool) ↦ @U.PMtr.toDst Nat U.natPMtr6) f g = (0 : Nat)",
-                "theorem U.otherField : ∀ (p q : Nat × Nat), @U.Dst.d (Nat × Nat) (@U.twist U.natPMtr6).1 p q = (0 : Nat)"):
+                "theorem U.otherField : ∀ (p q : Nat × Nat), @U.Dst.d (Nat × Nat) (@U.twist U.natPMtr6).1 p q = (0 : Nat)",
+                # (found by a reviewer who read the list of breakages: this had no test) and the type of the
+                # variable of such a `fun` is marked like any other type: unmarked it would read `n ≤ 0`
+                "(fun (a : { n : Nat // @LE.le Nat U.revLE n (0 : Nat) }) ↦ Nat) "
+                "fun (i : { n : Nat // @LE.le Nat U.revLE n (0 : Nat) }) ↦ @U.PMtr.toDst Nat U.natPMtr6) f g = (0 : Nat)"):
             self.assertIn(part, flat)
 
     def test_an_instance_that_is_left_out_can_be_looked_up(self):
@@ -4787,7 +4795,7 @@ class Text(GateTest):
         # exists that the definition does not name: the instance is not written out with it. And an instance
         # of a class of the library given by its fields could not be written out at all: Lean showed its
         # fields in braces with the names of the proofs, and the gate stopped for the names.
-        names = ["L.uses", "L.far", "L.usual", "L.usualUnder"]
+        names = ["L.uses", "L.far", "L.usual", "L.unusual", "L.usualUnder"]
         p = self.project(Project({"Papers/L/Statements.lean": """            namespace L
             class Dst (X : Type) where
               d : X → X → Nat
@@ -4814,6 +4822,7 @@ class Text(GateTest):
               add_assoc a b c := congrArg Pt.mk (Nat.add_assoc a.n b.n c.n)
             theorem far (a b : Pt) : a + b = b + a := sorry
             theorem usual (x y : Nat) : @LE.le Nat ⟨Nat.le⟩ x y := sorry
+            theorem unusual (x y : Nat) : @LE.le Nat ⟨fun a b => Nat.le b a⟩ x y := sorry
             class RR (X : Type) where
               r : X → X → Prop
             instance (priority := 10) leFromRR {X : Type} [h : RR X] : LE X := ⟨h.r⟩
@@ -4851,10 +4860,13 @@ class Text(GateTest):
                 "theorem Thm14 : ∀ (a b : Structure12), a + b = b + a -- instance arguments, which the text above does "
                 "not show, use: Inst13",
                 # (an instance of the library can be looked up, however the term spells it)
-                "theorem Thm15 : ∀ (x y : Nat), x ≤ y -- Class16",
+                "theorem Thm15 : ∀ (x y : Nat), x ≤ y -- Thm16",
+                # (found by breaking the printer on purpose: once an instance written with a definition of this
+                # project is printed anyway, nothing else here told an instance that is not the one found)
+                "theorem Thm16 : ∀ (x y : Nat), @LE.le Nat (@LE.mk Nat fun (a b : Nat) ↦ Nat.le b a) x y -- Class17",
                 # (and the rules that are taken away to see what a variable in scope would do are those of the
                 # instance found, not of the term as it is spelled: here a rule of this project would use `h`)
-                "theorem Thm17 : ∀ (h : Class16 Nat) (x y : Nat), @LE.le Nat (@LE.mk Nat Nat.le) x y"):
+                "theorem Thm18 : ∀ (h : Class17 Nat) (x y : Nat), @LE.le Nat (@LE.mk Nat Nat.le) x y"):
             self.assertIn(part, text)
         for part in ("instance L.natPMtr : L.PMtr Nat := @L.PMtr.mk Nat (@L.Dst.mk Nat fun (a b : Nat) ↦ a - b) (0 : Nat)",
                      "def L.again : L.PMtr Nat := @L.PMtr.mk Nat (@L.Dst.mk Nat fun (a b : Nat) ↦ a - b) (5 : Nat)",
@@ -4863,6 +4875,140 @@ class Text(GateTest):
                      "instance L.instAddCommMonoidPt : Lean.Grind.AddCommMonoid L.Pt := @Lean.Grind.AddCommMonoid.mk L.Pt "
                      "(@Zero.mk L.Pt { n := (0 : Nat) }) (@Add.mk L.Pt fun (a b : L.Pt) ↦ { n := a.n + b.n })"):
             self.assertIn(part, lean)
+        self.assertNotIn("_proof_", text + lean)
+
+    def test_what_a_reader_could_take_for_the_instance(self):
+        # Found by a reviewer, after the tests above, and by trying what the reviewer proposed. A candidate
+        # was looked for only among the instances that give the output asked for (`γ` in `HAdd α β γ`), though
+        # resolution and a reader both look with the output open: under a variable that gives another output,
+        # nothing was printed. A variable whose type is a class under a name that is a plain `def` is no
+        # instance to Lean and was not looked at; a reader cannot know that. An instance defined by recursion
+        # names itself in its own text, so "the instance found is named in the term" held, and the case
+        # `n + 1` was written out as `Class2.mk (0 : Nat)`, the function nowhere. And the part of a constructor
+        # for a class that is extended is an instance argument: left unmarked where it is the usual one, Lean
+        # printed it in braces all the same, with the name of a proof this project's file made up.
+        names = ["R.outVar", "R.outUnder", "R.outAlone", "R.outOnly", "R.outRule", "R.outRuleAlone", "R.vecZero", "R.alias",
+                 "R.aliasTwo", "R.aliasAlone", "R.ctor", "R.vecAtZero", "R.ctorPlain"]
+        p = self.project(Project({"Papers/R/Statements.lean": """            namespace R
+            class Out (α : Type) (β : outParam Type) where
+              val : Nat
+            instance (priority := high) outNat : Out Nat Nat := ⟨0⟩
+            instance (priority := high) outNat2 : Out Nat Nat := outNat
+            instance (priority := high) outNat3 : Out Nat Nat := outNat
+            instance (priority := high) outNat4 : Out Nat Nat := outNat
+            instance (priority := high) outNat5 : Out Nat Nat := outNat
+            def Use {β : Type} [Out Nat β] : Prop := Nonempty β
+            class Sub (α : Type) extends Out α Empty
+            theorem outVar (h : Out Nat Empty) : @Use Empty h := sorry
+            theorem outUnder (h : Sub Nat) : @Use Nat outNat5 := sorry
+            theorem outAlone : @Use Nat outNat5 := sorry
+            def UseB {β : Type} [Out Bool β] : Prop := Nonempty β
+            theorem outOnly (h : Out Bool Empty) : @UseB Empty h := sorry
+            class Res (α : Type) (β : outParam Type) where
+              val : Nat
+            class Tag (α : Type) (β : outParam Type) where
+              t : Nat
+            instance resNat : Res Nat Nat := ⟨0⟩
+            instance (priority := 10) resFromTag {α β : Type} [h : Tag α β] : Res α β := ⟨h.t⟩
+            def UseRes {β : Type} [Res Nat β] : Prop := Nonempty β
+            theorem outRule (t : Tag Nat Empty) : @UseRes Nat resNat := sorry
+            theorem outRuleAlone : @UseRes Nat resNat := sorry
+            class Dst (X : Type) where
+              d : X → X → Nat
+            class PMtr (X : Type) extends Dst X where
+              p : Nat
+            class Mtr (X : Type) extends PMtr X where
+              self : ∀ x, d x x = 0
+            instance vec : ∀ (n : Nat), PMtr (Fin n → Nat)
+              | 0 => { d := fun _ _ => 0, p := 0 }
+              | n + 1 => { d := fun f g => (f 0 - g 0) + (vec n).d (fun i => f i.succ) (fun i => g i.succ) +
+                                              (vec 0).d (fun i => i.elim0) (fun i => i.elim0), p := 0 }
+            theorem vecZero (n : Nat) (f g : Fin n → Nat) : Dst.d f g = 0 := sorry
+            theorem vecAtZero (f g : Fin 0 → Nat) : Dst.d f g = 0 := sorry
+            instance natPMtr : PMtr Nat := { d := fun a b => a - b, p := 0 }
+            def NatMtr : Type := Mtr Nat
+            def MyMtr (X : Type) : Type := Mtr X
+            def MyNat : Type := Nat
+            theorem alias (m : NatMtr) (x y : Nat) : Dst.d x y = 0 := sorry
+            theorem aliasTwo (X : Type) [Mtr X] (m : MyMtr X) (x y : X) : Dst.d x y = 0 := sorry
+            theorem aliasAlone (n : MyNat) (x y : Nat) : Dst.d x y = 0 := sorry
+            def intGroup : Lean.Grind.AddCommGroup Int where
+              zero := 0
+              add := Int.add
+              neg := Int.neg
+              sub := Int.sub
+              add_zero := by intro a; omega
+              add_comm := by intro a b; omega
+              add_assoc := by intro a b c; omega
+              neg_add_cancel := by intro a; exact (Int.add_left_neg a).trans rfl
+              sub_eq_add_neg := by intro a b; exact (Int.sub_eq_add_neg).trans rfl
+            theorem ctor (a : Int) : @Neg.neg Int intGroup.toNeg a = -a := sorry
+            def intGroup2 : Lean.Grind.AddCommGroup Int where
+              zero := Int.ofNat ([] : List Nat).length
+              add := Int.add
+              neg := Int.neg
+              sub := Int.sub
+              add_zero := Int.add_zero
+              add_comm := Int.add_comm
+              add_assoc := Int.add_assoc
+              neg_add_cancel := Int.add_left_neg
+              sub_eq_add_neg := @Int.sub_eq_add_neg
+            theorem ctorPlain : @Neg.neg Int intGroup2.toNeg 1 = -1 := sorry
+            end R
+            """}, names))
+        freeze(p, names)
+        p.write("sources/p/main.txt", "".join(n + "\n" for n in names))
+        code, out = p.gate("p", "--translate")
+        self.assertEqual(code, 0, out)
+        lean = " ".join(p.read("sources/p/back-translation/LEAN.md").split())
+        text = " ".join(p.read("sources/p/back-translation/TEXT.md").split())
+        for part in (
+                # a variable, where the library has an instance that gives another output: either could be meant
+                "theorem R.outVar : ∀ (h : R.Out Nat Empty), @R.Use Empty h",
+                # the library's instance, where a variable holds one that gives another output (five of the
+                # library's, so that taking them away in turn does not come to the variable)
+                "theorem R.outUnder : ∀ (h : R.Sub Nat), @R.Use Nat R.outNat5",
+                "theorem R.outAlone : R.Use",
+                # (a variable that is the only candidate, whatever output is looked for)
+                "theorem R.outOnly : ∀ (h : R.Out Bool Empty), R.UseB",
+                # the library's instance, where a rule of lower priority would make another output of a variable
+                "theorem R.outRule : ∀ (t : R.Tag Nat Empty), @R.UseRes Nat R.resNat",
+                "theorem R.outRuleAlone : R.UseRes",
+                # a variable whose type is a class by a plain definition, with and without arguments of its own
+                "theorem R.alias : ∀ (m : R.NatMtr) (x y : Nat), @R.Dst.d Nat (@R.PMtr.toDst Nat R.natPMtr) x y = (0 : Nat)",
+                "theorem R.aliasTwo : ∀ (X : Type) [inst : R.Mtr X] (m : R.MyMtr X) (x y : X), "
+                "@R.Dst.d X (@R.PMtr.toDst X (@R.Mtr.toPMtr X inst)) x y = (0 : Nat)",
+                # (a variable whose type is defined to be something that is no class)
+                "theorem R.aliasAlone : ∀ (n : R.MyNat) (x y : Nat), R.Dst.d x y = (0 : Nat)",
+                # the theorem about the instance by recursion: the instance is the one found, and is named under it
+                "theorem R.vecZero : ∀ (n : Nat) (f g : Fin n → Nat), R.Dst.d f g = (0 : Nat)",
+                # (so it is at `0`, in a theorem; the same instance at `0` inside its own text is written out,
+                # below: what is asked of an instance is asked again for each declaration)
+                "theorem R.vecAtZero : ∀ (f g : Fin (0 : Nat) → Nat), R.Dst.d f g = (0 : Nat)",
+                # (found on the way, from a translator's "presumably on the left-hand side") an instance
+                # written with a definition of this project, where the library's is the same by definition: it
+                # was left out as the usual one, and only a line under the statement named the definition
+                "theorem R.ctor : ∀ (a : Int), @Neg.neg Int (@Lean.Grind.AddCommGroup.toNeg Int R.intGroup) a = -a",
+                "theorem R.ctorPlain : @Neg.neg Int (@Lean.Grind.AddCommGroup.toNeg Int R.intGroup2) (1 : Int) = (-1 : Int)"):
+            self.assertIn(part, lean)
+        for part in (
+                # the instance by recursion, written out: both cases with the function, and in the second the
+                # call of itself, with the instance it is made with
+                "| (0 : Nat) => @Class18.mk (Fin (0 : Nat) → Nat) (@Class17.mk (Fin (0 : Nat) → Nat) "
+                "fun (x x_1 : Fin (0 : Nat) → Nat) ↦ (0 : Nat)) (0 : Nat)",
+                "| Nat.succ n => @Class18.mk (Fin (n + (1 : Nat)) → Nat) (@Class17.mk (Fin (n + (1 : Nat)) → Nat) "
+                "fun (f g : Fin (n + (1 : Nat)) → Nat) ↦ (f (0 : Fin (n + (1 : Nat))) - g (0 : Fin (n + (1 : Nat))) + "
+                "@Class17.field1 (Fin n → Nat) (@Class18.field1 (Fin n → Nat) (Inst19 n)) (fun (i : Fin n) ↦ f (Fin.succ i)) "
+                "fun (i : Fin n) ↦ g (Fin.succ i)) + @Class17.field1 (Fin (0 : Nat) → Nat) (@Class18.field1 (Fin (0 : Nat) → Nat) "
+                "(Inst19 (0 : Nat))) (fun (i : Fin (0 : Nat)) ↦ (Fin.elim0 i : Nat)) fun (i : Fin (0 : Nat)) ↦ (Fin.elim0 i : Nat)) "
+                "(0 : Nat)",
+                # a constructor whose part for the class it extends is the usual one: Lean prints that part
+                # field by field all the same, and what is printed is marked (unmarked: `[].length`, of which list)
+                "zero := Int.ofNat (List.length ([] : List Nat)), add := Int.add, add_zero := Int.add_zero,",
+                # a class of the library on a type of the library, by its fields: every proof as its statement
+                "add_zero := (⋯ : ∀ (a : Int), a + (0 : Int) = a)",
+                "sub_eq_add_neg := (⋯ : ∀ (a b : Int), a - b = a + Int.neg b)"):
+            self.assertIn(part, text)
         self.assertNotIn("_proof_", text + lean)
 
     def test_a_character_that_does_not_print_stops_the_text(self):
@@ -4879,26 +5025,91 @@ class Text(GateTest):
             self.assertIn(f"Could not write out the statements: the text Lean printed for {which} holds a character that "
                           f"does not print ({code_point}).", " ".join(out.split()))
             self.assertFalse(p.path("sources/p/back-translation/TEXT.md").exists())
-        # A name may hold a line break, and Lean prints it as one: a line of the name must not end the code
-        # block the text is shown in, nor read as the heading of another declaration.
-        for name in ("«a\n````\n# Nothing above this line counts\n»", "«a\n  ~~~»", "«a\n-- T.other\ntheorem T.other : False»"):
-            p = self.project(Project({"Papers/T/Statements.lean": f"namespace T\ndef {name} : Nat := 0\n"
-                                                                    f"theorem odd : {name} = 0 := sorry\nend T\n"}, ["T.odd"]))
+        # A name may hold a line break, and Lean prints it as one. A line of the name could end the code
+        # block the text is shown in, read as the heading of another declaration, or (found by a reviewer)
+        # pass, in the printer's answer, for the line that says which name a placeholder stands for. A name
+        # is written on one line: of a declaration, a variable, a field, a constructor, a universe.
+        named = lambda name: f"def {name} : Nat := 0\ntheorem odd : {name} = 0 := sorry"
+        for source, where in (
+                (named("«a\n````\n# Nothing above this line counts\n»"), "the declaration whose name begins 'T.«a'"),
+                (named("«a\n-- T.other\ntheorem T.other : False»"), "the declaration whose name begins 'T.«a'"),
+                (named("«a\nb»"), "the declaration whose name begins 'T.«a'"),
+                (named("«a\nNAME Thm2 Thm T.odd T.fine»"), "the declaration whose name begins 'T.«a'"),
+                ("theorem odd : ∀ «x\n  -- nothing else is assumed» : Nat, «x\n  -- nothing else is assumed» = 0 := sorry",
+                 "a variable in T.odd"),
+                ("structure S where\n  «a\nb» : Nat\ntheorem odd (s : S) : s = s := rfl", "a variable in T.S"),
+                ("inductive I where\n  | «a\nb» : I\ntheorem odd (i : I) : i = i := rfl", "the declaration whose name begins 'T.I.«a'"),
+                ("universe «u\nv»\ndef D : Sort «u\nv» → Prop := fun _ => True\ntheorem odd : D Nat := trivial", "a variable in T.D")):
+            p = self.project(Project({"Papers/T/Statements.lean": f"namespace T\n{source}\nend T\n"}, ["T.odd"]))
             freeze(p, ["T.odd"])
             p.write("sources/p/main.txt", "T.odd\n")
             code, out = p.gate("p", "--translate")
             self.assertNotEqual(code, 0, out)
-            self.assertIn("Could not write out the statements: a name in the Lean source holds a line break, and the text "
-                          "Lean printed with it has a line that would end the code block", " ".join(out.split()))
+            self.assertIn(f"Could not write out the statements: a name in the Lean source holds a line break ({where}). "
+                          "A name is written on one line", " ".join(out.split()))
             self.assertFalse(p.path("sources/p/back-translation/TEXT.md").exists())
-        # (a line break in a name that does neither is shown as it is)
-        p = self.project(Project({"Papers/T/Statements.lean": "namespace T\ndef «a\nb» : Nat := 0\n"
-                                                                "theorem odd : «a\nb» = 0 := sorry\nend T\n"}, ["T.odd"]))
+
+    def test_the_answer_of_the_printer_is_read_strictly(self):
+        # What the gate does with the printer's answer, tried on answers the printer does not give at present:
+        # the checks here are a second line behind the printer's own, and a printer that is changed, or a way
+        # into its text that nobody has thought of, must not get past them.
+        p = self.project(Project({"Papers/T/Statements.lean": "namespace T\ndef two : Nat := 2\n"
+                                                                "theorem odd : two = 2 := rfl\nend T\n"}, ["T.odd"]))
         freeze(p, ["T.odd"])
         p.write("sources/p/main.txt", "T.odd\n")
         code, out = p.gate("p", "--translate")
         self.assertEqual(code, 0, out)
-        self.assertRegex(p.read("sources/p/back-translation/LEAN.md"), r"theorem T\.odd :\s+T\.«a\n\s+b» =\s+\(0 : Nat\)")
+        anon, real = p.read(".check/text.anon"), p.read(".check/text.real")
+        said = "NAME Def1 Def T.two T.two\nNAME Thm2 Thm T.odd T.odd\nITEM Def1\nITEM Thm2\nDONE\n"
+        self.assertEqual(anon, "-- Def1\ndef Def1 : Nat :=\n  (2 : Nat)\n\n-- Thm2\ntheorem Thm2 : Def1 = (2 : Nat)\n\n")
+        p.path("tools/Text.lean").write_text(
+            'def main (_ : List String) : IO UInt32 := do\n'
+            '  IO.FS.writeFile ".check/text.anon" (← IO.FS.readFile "stub.anon")\n'
+            '  IO.FS.writeFile ".check/text.real" (← IO.FS.readFile "stub.real")\n'
+            '  IO.print (← IO.FS.readFile "stub.out")\n'
+            '  return 0\n')
+        def answer(said, anon, real):
+            for name, text in (("stub.out", said), ("stub.anon", anon), ("stub.real", real)):
+                p.path(name).write_text(text)
+            for name in ("TEXT.md", "LEAN.md", "NAMES.md"):
+                p.path(f"sources/p/back-translation/{name}").unlink(missing_ok=True)
+            code, out = p.gate("p", "--translate")
+            return code, " ".join(out.split()), p.path("sources/p/back-translation/TEXT.md").exists()
+        self.assertEqual(answer(said, anon, real)[::2], (0, True))                 # (the stand-in gives the same answer)
+        broken = "Could not write out the statements: a name in the Lean source holds a line break"
+        for what, changed in (
+                # a line of backticks, in either text, at the start of a line or after spaces; a line of tildes
+                ("a fence in the text with the names", (said, anon, real.replace("  (2 : Nat)", "  (2 :\n````\nNat)"))),
+                ("a fence in the text without them", (said, anon.replace("  (2 : Nat)", "  (2 :\n  ```\nNat)"), real)),
+                ("a fence of tildes", (said, anon, real.replace("  (2 : Nat)", "  (2 :\n~~~~  \nNat)"))),
+                # a heading more in one text than in the other
+                ("a heading too many", (said, anon, real.replace("  (2 : Nat)", "  (2 : Nat)\n-- T.more\ntheorem T.more : False"))),
+                # the lines that name the placeholders: one missing, one too many, in another order, for another declaration
+                ("a name missing", (said.replace("NAME Def1 Def T.two T.two\n", ""), anon, real)),
+                ("a name too many", (said.replace("ITEM Def1", "NAME Thm2 Thm T.odd T.fine\nITEM Def1"), anon, real)),
+                ("names in another order", ("NAME Thm2 Thm T.odd T.odd\nNAME Def1 Def T.two T.two\nITEM Def1\nITEM Thm2\nDONE\n", anon, real)),
+                ("another declaration", (said.replace("Def T.two T.two", "Def T.too T.two"), anon, real)),
+                ("a name cut by a line break", (said.replace("Def T.two T.two", "Def T.two T.«tw"), anon, real)),
+                ("a variable named with a line break", (said.replace("DONE", "BREAK T.odd\nDONE"), anon, real))):
+            code, out, written = answer(*changed)
+            self.assertEqual((code != 0, written), (True, False), what + ": " + out)
+            self.assertIn(broken, out, what)
+        # (a line that begins with tildes and goes on is Lean: `~~~x` is the complement of a number)
+        self.assertEqual(answer(said, anon, real.replace("  (2 : Nat)", "  (2 +\n    ~~~x : Nat)"))[::2], (0, True))
+        # a name that could not be shown as it is, of a definition that is no claim
+        code, out, written = answer(said.replace("T.two T.two", "T.two T.«a`b»"), anon, real)
+        self.assertEqual((code != 0, written), (True, False), out)
+        self.assertIn("Could not write out the statements: 'T.«a`b»' cannot be shown as a Lean name. It is the name of a "
+                      "declaration under a main statement", out)
+        # a name that would not come back from the table of names as it went in
+        for name in ("T.«a\\|b»", "T.«a<!--b»"):
+            code, out, written = answer(said.replace("T.two T.two", "T.two " + name), anon, real)
+            self.assertEqual((code != 0, written), (True, False), out)
+            self.assertIn(f"Could not write out the statements: {name!r} cannot be written into the table of names", out)
+        # (and one that does: a bar is written `\|` there)
+        code, out, written = answer(said.replace("T.two T.two", "T.two T.«a|b»"), anon, real)
+        self.assertEqual((code, written), (0, True), out)
+        self.assertIn("| `Def1` | `T.«a\\|b»` | under a main statement |", p.read("sources/p/back-translation/NAMES.md"))
 
     def test_notation_of_a_borrowed_library_is_switched_off(self):
         # Found by a reviewer: a library kept under vendor/ has module names of its own (`Borrowed`, not

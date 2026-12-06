@@ -42,11 +42,19 @@ from what is printed:
                use a variable in scope) is printed in full, with `@`. Otherwise `dist x y = dist x y` can be
                a statement about two different metrics. What an instance is built from is read off the
                instance resolution finds, so it does not matter how the one in the term is written (through
-               a `fun`, a field, a `def`). And the instance found must be one the reader can look up: the
+               a `fun`, a field, a `def`). A variable counts as a candidate also where Lean does not use it
+               as an instance but a reader cannot know that: `(m : MyMetric ℝ)` with
+               `def MyMetric (X : Type) := MetricSpace X`. And a candidate counts whatever it gives where the
+               class has an output: under `(h : HAdd ℕ ℕ T)`, `a + b` may be read as a number or as a `T`.
+               And the instance found must be one the reader can look up: the
                library's, or made of declarations of this project that the term itself names (they are
                written out with the statement). Where an instance is defined by its fields
                (`instance : MetricSpace T := { dist := d, … }`), the instance found for a distance on `T` is
-               that very one; so there the fields are printed. The class is the one asked for, not the
+               that very one; so there the fields are printed, and likewise in each case of an instance
+               that is defined by recursion, which names itself. And an instance that is written with a
+               definition of this project is printed wherever the instance found is not made of that
+               definition, though the two are the same by definition: the statement speaks of it. The class
+               is the one asked for, not the
                one the instance says it is of: the order of `ℕᵒᵈ` fits where an order of `ℕ` is asked for,
                the two types being the same by definition, and `1 ≤ 0` with it is a true statement that
                must not be printed so.
@@ -85,8 +93,11 @@ there. Last, the text is searched for the name of every declaration in the proje
 not; one that shows is reported as `LEAK name`, on which `tools/check.py` writes nothing.
 
 On standard output: `NAME <placeholder> <kind> <name as Facts.lean writes it> <name as Lean prints it>` for
-every declaration that got a placeholder, `ITEM <placeholder>` for those written out (in order), `LEAK <name>`
-as above, then `DONE`.
+every declaration that got a placeholder, `ITEM <placeholder>` for those written out (in order), `BREAK <name>`
+for a declaration in whose text a variable, a field, a constructor or a universe has a name with a line break
+in it, `LEAK <name>` as above, then
+`DONE`. (A declaration's own name is the last thing on its `NAME` line, as Lean prints it; one with a line
+break in it does not end there, which `tools/check.py` tells by its `«` without a `»`.)
 
 Tied to the Lean version in `lean-toolchain`.
 -/
@@ -137,7 +148,13 @@ structure Ctx where
   /-- Every declaration in the project's own files. -/
   ours : Std.HashSet Name
   /-- What `expected` has answered so far. -/
-  asked : IO.Ref (Std.HashMap (Expr × Expr × Array FVarId) Bool)
+  asked : IO.Ref (Std.HashMap (Expr × Expr × Array FVarId × Name) Bool)
+  /-- The declaration that is being written out. -/
+  current : Name := .anonymous
+  /-- For each variable met so far, whether it is one a reader could take for an instance (`holdsClass`). -/
+  classy : IO.Ref (Std.HashMap FVarId Bool)
+  /-- The declarations in which a variable has a name with a line break in it. -/
+  broken : IO.Ref (Array Name)
 
 abbrev M := ReaderT Ctx MetaM
 
@@ -513,6 +530,32 @@ def derived? (env : Environment) (n : Name) : Option (Name × String) :=
         | _ => none
       else none
 
+/-- The class `type` with an unknown in place of each output it has (`γ` in `HAdd α β γ`). Resolution searches
+with the outputs open and only then compares; so a candidate that gives another output is a candidate all the
+same, to it and to a reader: under `(h : HAdd ℕ ℕ T)` the sum of two numbers may be a number or a `T`. -/
+def outsOpen (type : Expr) : MetaM Expr := do
+  let type ← instantiateMVars type
+  let .const c _ := type.getAppFn | return type
+  let some places := getOutParamPositions? (← getEnv) c | return type
+  let mut args := type.getAppArgs
+  for p in places do
+    if h : p < args.size then args := args.set p (← mkFreshExprMVar (← inferType args[p]))
+  return mkAppN type.getAppFn args
+
+/-- Whether the variable `x` is one a reader could take for an instance though Lean does not: its type is a
+class, or a family of them, under a name that is defined to be one (`def MyMetric (X : Type) := MetricSpace X`
+and `(m : MyMetric ℝ)`: Lean looks through such a name only when it is an `abbrev`, and a reader cannot know
+which it is). A proof is not looked at: which proof it is changes nothing. -/
+def holdsClass (x : Expr) : MetaM Bool := do
+  try
+    let type ← instantiateMVars (← inferType x)
+    if ← isProp type then return false
+    withNewMCtxDepth do
+      let (_, _, body) ← forallMetaTelescopeReducing type
+      let .const c _ := (← whnf body).getAppFn | return false
+      return isClass (← getEnv) c
+  catch _ => return false
+
 /-- Whether `ok` holds of the instance `a`, asked for as a `type`, and of every instance it is built from, each
 with its class: the class itself, with a reducible name for it unfolded (`abbrev`).
 A family of instances (`[∀ i, Dist (X i)]`, filled by `fun i ↦ …`) is looked at under its binder. This is for
@@ -536,12 +579,16 @@ partial def allParts (a type : Expr) (ok : Expr → Expr → MetaM Bool) : MetaM
 That is the case if it is the one instance resolution finds for that type, here, with nothing opened, and if
 no second candidate is in scope: where it comes from a variable (`[MetricSpace X]`, or a metric bound by a
 quantifier), taking that variable away must leave nothing that could stand in its place, neither another
-variable nor an instance of the library; and no variable in scope may provide another in place of an instance
-of the library that it uses, or of a rule by which it is built. And a reader must be able to look up what
-they assume: whatever of this project (`ours`) the instance found is made of must be named in `a` itself. An
-instance of `Decidable` always passes: which one an `if` uses does not change its value, and Lean's own choice
-(`Classical.propDecidable` under `open Classical`) says nothing. -/
-def expectedOf (ours : Name → Bool) (a type : Expr) : MetaM Bool := do
+variable nor an instance of the library; and no variable in scope (`vars`: those Lean takes for instances and
+those a reader could, `holdsClass`) may provide another in place of an instance of the library that it uses,
+or of a rule by which it is built. A candidate counts whatever output it gives (`outsOpen`). And a reader must
+be able to look up what they assume: whatever of this project (`ours`) the instance found is made of must be
+named in `a` itself, and it must not be made of the declaration that is being written out (`self`: a
+definition by recursion, which names itself in its own text); nor may `a` be written with a definition of this
+project that the instance found is not made of. An instance of `Decidable` always passes: which one an `if`
+uses does not change its value, and Lean's own choice (`Classical.propDecidable` under `open Classical`) says
+nothing. -/
+def expectedOf (ours self : Name → Bool) (vars : Array Expr) (a type : Expr) : MetaM Bool := do
   try
     if ← forallTelescopeReducing type fun _ body => return body.getAppFn.isConstOf ``Decidable then return true
     let some found ← synthInstance? type | return false
@@ -552,11 +599,28 @@ def expectedOf (ours : Name → Bool) (a type : Expr) : MetaM Bool := do
     -- an instance is defined by its fields (`instance : MetricSpace T := { dist := d, … }`), the instance
     -- found for a distance on `T` is that very one, and "the distance of `T`" would stand in the only place
     -- where that distance is given. Then `a` is printed, which is what is there.
-    -- (A field or a constructor is written out with its structure.)
+    -- (A field or a constructor is written out with its structure.) In a definition by recursion the instance
+    -- found can be the one being defined, at the very argument where it is being defined (the distance of
+    -- `Fin (n + 1) → ℕ` inside the case `n + 1` of that distance), and the text names it, in its call of
+    -- itself at `n`: there too `a` is printed, since no text can say what it defines by referring to it.
     let env ← getEnv
     let home (c : Name) : Name := ((derived? env c).map (·.1)).getD c
     let named := a.getUsedConstants.map home
-    if found.getUsedConstants.any (fun c => ours c && !named.contains (home c)) then return false
+    if found.getUsedConstants.any (fun c => self c || (ours c && !named.contains (home c))) then return false
+    -- And the other way round. `a` may be written with a definition of this project that the instance found
+    -- is not made of: a structure the paper sets up itself, put where the library's is the same by definition
+    -- (`@Add.add ℕ mySemigroup.toAdd a b`). What a reader would miss there is not "the usual instance" but
+    -- that the statement speaks of that definition: `a` is printed. (A type of this project is not counted,
+    -- nor a name it gives to a type: under another name for its type the instance is the same instance. Nor
+    -- is a theorem: which proof stands in an instance changes nothing, and Lean puts the proofs inside a
+    -- definition into theorems of its own making.)
+    let made := found.getUsedConstants.map home
+    let value (c : Name) : MetaM Bool := do
+      match env.find? (home c) with
+      | some ci@(.defnInfo _) | some ci@(.opaqueInfo _) | some ci@(.axiomInfo _) =>
+        return !(← forallTelescopeReducing ci.type fun _ body => return body.isSort)
+      | _ => return false
+    if ← a.getUsedConstants.anyM (fun c => pure (ours c && !made.contains (home c)) <&&> value c) then return false
     -- From here on the question is what a reader could take the instance to be, and the instance they do
     -- not see is `found`: what it is built from is read off `found`, not off `a`, which is the same thing
     -- but may be written so that its parts do not show (`(fun _ ↦ …) ()`, `s.1`, a `def` in between).
@@ -567,29 +631,34 @@ def expectedOf (ours : Name → Bool) (a type : Expr) : MetaM Bool := do
     let without := (if used.size > 1 then #[used] else #[]) ++ used.map (#[·])
     for gone in without do
       let others := local_.filter fun li => !gone.contains li.fvar.fvarId!
-      if let some other ← withReader (fun c => { c with localInstances := others }) <| synthInstance? type then
-        unless ← withNewMCtxDepth <| isDefEq other a do return false    -- (the same thing under another name, a `have`, passes)
-    if local_.isEmpty then return true
+      let same ← withNewMCtxDepth do
+        match ← withReader (fun c => { c with localInstances := others }) <| synthInstance? (← outsOpen type) with
+        | some other => isDefEq other a                                  -- (the same thing under another name, a `have`, passes)
+        | none => pure true
+      unless same do return false
+    if vars.isEmpty then return true
     -- An instance of the library, or of this project, that resolution prefers to what a variable in scope
     -- provides (`dist x y` on `ℝ` under `(m : MetricSpace ℝ)` is the usual distance, not that of `m`). A
     -- reader who sees the variable takes it to be the one used. First the plain case, for the instance and
     -- for every instance inside it (the distance of `ℝ × ℝ` is built from that of `ℝ`, that of `Fin 2 → ℝ`
     -- from a family of them): a variable whose structure holds what is asked for, as a metric space holds a
-    -- distance. A variable that is a family (`h : ∀ i, MetricSpace (X i)`) holds it at each index.
+    -- distance. A variable that is a family (`h : ∀ i, MetricSpace (X i)`) holds it at each index. The class
+    -- of a variable is looked for behind any name for it, also one that Lean itself does not look through
+    -- (`whnf`, not `whnfR`: see `holdsClass`).
     let agrees (part asked : Expr) : MetaM Bool := do
       let .const target _ := asked.getAppFn | return true
-      for li in local_ do
+      for v in vars do
         let same ← withNewMCtxDepth do
-          let (at_, _, body) ← forallMetaTelescopeReducing (← instantiateMVars (← inferType li.fvar))
-          let .const cls _ := (← whnfR body).getAppFn | return true
+          let (at_, _, body) ← forallMetaTelescopeReducing (← instantiateMVars (← inferType v))
+          let .const cls _ := (← whnf body).getAppFn | return true
           let some path := (if cls == target then some [] else getPathToBaseStructure? env target cls) | return true
           let step (e : Expr) (proj : Name) : MetaM Expr := do     -- (`S.toP`, of the parameters of `S` and then `e : S …`)
-            let t ← whnfR (← instantiateMVars (← inferType e))
+            let t ← whnf (← instantiateMVars (← inferType e))
             let e' := mkAppN (.const proj t.getAppFn.constLevels!) (t.getAppArgs.push e)
             check e'
             return e'
-          let some held ← (try some <$> path.foldlM step (mkAppN li.fvar at_) catch _ => pure none) | return true
-          if ← isDefEq (← inferType held) asked then isDefEq held part else return true
+          let some held ← (try some <$> path.foldlM step (mkAppN v at_) catch _ => pure none) | return true
+          if ← isDefEq (← inferType held) (← outsOpen asked) then isDefEq held part else return true
         unless same do return false
       return true
     unless ← allParts found type agrees do return false
@@ -606,21 +675,45 @@ def expectedOf (ours : Name → Bool) (a type : Expr) : MetaM Bool := do
         let other? ← withoutModifyingEnv do
           modifyEnv fun env => Meta.instanceExtension.modifyState env fun s => gone.foldl (·.eraseCore ·) s
           resetSynthInstanceCache
-          try synthInstance? type finally resetSynthInstanceCache
-        let some other := other? | break
-        unless ← withNewMCtxDepth <| isDefEq other a do return false
+          try
+            withNewMCtxDepth do
+              match ← synthInstance? (← outsOpen type) with
+              | some other => pure (some (← instantiateMVars other, ← isDefEq other a))
+              | none => pure none
+          finally resetSynthInstanceCache
+        let some (other, same) := other? | break
+        unless same do return false
         let more := (rules other).filter fun r => !gone.contains r && !mine.contains r
         if more.isEmpty then break
         gone := gone ++ more
     return true
   catch _ => return false
 
-/-- `expectedOf`, asked once for each instance, type and set of variables in scope. -/
+/-- The variables in scope that hold an instance, to Lean or to a reader (`holdsClass`). -/
+def candidates : M (Array Expr) := do
+  let ctx ← read
+  let insts ← getLocalInstances
+  let mut out := #[]
+  for d in ← getLCtx do
+    if d.isImplementationDetail then continue
+    let yes ← if insts.any (·.fvar.fvarId! == d.fvarId) then pure true else
+      match (← ctx.classy.get)[d.fvarId]? with
+      | some known => pure known
+      | none => do
+        let found ← holdsClass d.toExpr
+        ctx.classy.modify (·.insert d.fvarId found)
+        pure found
+    if yes then out := out.push d.toExpr
+  return out
+
+/-- `expectedOf`, asked once for each instance, type, set of variables in scope and declaration written out. -/
 def expected (a type : Expr) : M Bool := do
-  let key := (a, type, (← getLocalInstances).map (·.fvar.fvarId!))
-  if let some known := (← (← read).asked.get)[key]? then return known
-  let answer ← expectedOf (← read).ours.contains a type
-  (← read).asked.modify (·.insert key answer)
+  let ctx ← read
+  let vars ← candidates
+  let key := (a, type, vars.map (·.fvarId!), ctx.current)
+  if let some known := (← ctx.asked.get)[key]? then return known
+  let answer ← expectedOf ctx.ours.contains (· == ctx.current) vars a type
+  ctx.asked.modify (·.insert key answer)
   return answer
 
 mutual
@@ -686,10 +779,16 @@ partial def mark (known : Known) (e : Expr) : M Expr := do
       usual := usual.push ok
       if !ok || (s.implicit i && !det[i]! && !s.inResult[i]!) then odd := true
       if s.implicit i && !det[i]! && s.inResult[i]! then ascribe := true
+    -- An instance argument that is the one a reader assumes is not printed, and is left as it is; but of a
+    -- constructor Lean may print it all the same, field by field in braces (`{ add := …, add_assoc := … }`:
+    -- the part for a class that is extended is an instance argument of `mk`). What is printed is marked.
+    let env ← getEnv
+    let built := f.constName?.any fun c => (env.find? c).any (· matches .ctorInfo _)
     let mut out := #[]
     for h : i in [0:args.size] do
       match s.kinds[i]? with
-      | some .instImplicit => out := out.push (← if usual[i]! then pure args[i] else inFull args[i])
+      | some .instImplicit =>
+        out := out.push (← if !usual[i]! then inFull args[i] else if built then mark .nothing args[i] else pure args[i])
       | some .implicit | some .strictImplicit =>
         -- (printed only with all the arguments; left as it is otherwise, for the notation that expects it so)
         out := out.push (← if odd then mark .nothing args[i] else pure args[i])
@@ -723,9 +822,22 @@ partial def inFull (e : Expr) : M Expr := do
   | _ => mark .nothing e
 end
 
+/-- Whether a name has a line break in it. A name is written on one line; Lean takes a line break in a name
+between `«` and `»` and prints it as one, and a name could then put any line it likes into the text. -/
+def lineBreak : Name → Bool
+  | .str p s => s.any (fun c => c == '\n' || c == '\r') || lineBreak p
+  | .num p _ => lineBreak p
+  | .anonymous => false
+
 /-- What is done to every term before it is printed, in both texts (see the head of this file). Each is a
-type, or a value under its printed type. -/
+type, or a value under its printed type. A variable in it whose name has a line break is reported. -/
 def prepare (e : Expr) (type? : Option Expr := none) : M Expr := do
+  let odd := e.find? fun
+    | .lam n .. | .forallE n .. | .letE n .. => lineBreak n
+    | _ => false
+  if odd.isSome then
+    let ctx ← read
+    ctx.broken.modify fun known => if known.contains ctx.current then known else known.push ctx.current
   return plain (← withLCtx {} {} do
     mark (← match type? with | some type => Known.of type | none => pure .all) e)
 
@@ -1022,14 +1134,23 @@ unsafe def main (args : List String) : IO UInt32 := do
   for n in wanted, token in tokens do
     IO.println s!"NAME {names[n]!} {kinds[n]!} {token} {privateToUserName n}"
   let ctxCore : Core.Context := { fileName := "<text>", fileMap := default, options := options, maxHeartbeats := 0 }
+  let broken ← IO.mkRef (#[] : Array Name)
   let run (anon : Bool) : IO (Array (Name × String)) := do
     let act : M (Array (Name × String)) := do
       let mut out := #[]
       for n in wanted do
         if (derived? env n).isSome then continue
-        if let some text ← item n then out := out.push (n, text)
+        -- (the names that are printed with a declaration and are in no term: its universe parameters, the
+        -- constructors of a type, the fields of a structure)
+        let own := match env.find? n with
+          | some (.inductInfo v) => v.levelParams ++ v.ctors ++ (if isStructure env n then (getStructureFields env n).toList else [])
+          | some ci => ci.levelParams
+          | none => []
+        if own.any lineBreak then broken.modify fun known => if known.contains n then known else known.push n
+        if let some text ← withReader (fun c => { c with current := n }) (item n) then out := out.push (n, text)
       return out
-    let (out, _, _) ← (act.run { names, anon, ours := ourConsts.foldl (·.insert ·) {}, asked := ← IO.mkRef {} }).toIO ctxCore { env }
+    let (out, _, _) ← (act.run { names, anon, ours := ourConsts.foldl (·.insert ·) {}, asked := ← IO.mkRef {},
+                                 classy := ← IO.mkRef {}, broken }).toIO ctxCore { env }
     return out
   let join (items : Array (Name × String)) (anon : Bool) : String := Id.run do
     let mut out := ""
@@ -1050,6 +1171,7 @@ unsafe def main (args : List String) : IO UInt32 := do
   for p in asked "ANON" do IO.FS.writeFile p anonText
   for p in asked "REAL" do IO.FS.writeFile p (join real false)
   for (n, _) in anon do IO.println s!"ITEM {names[n]!}"
+  for n in (← broken.get).filter wanted.contains do IO.println s!"BREAK {privateToUserName n}"
   -- Then no name of this project may be left: not of a declaration that was written out, and not of any other
   -- declaration in the project's files (a tactic block kept for a default value, a helper Lean made up). The
   -- text is cut into the words that can be names, and each word, and each beginning of it that ends before a
