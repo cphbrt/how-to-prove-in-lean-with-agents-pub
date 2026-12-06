@@ -90,13 +90,16 @@ kept if it is at most two characters long (`n`, `x`, `ε`, `hx`) and replaced by
 because a longer one can say what the thing is meant to be. Then the finished text is searched for every
 real name as a whole word: one that Lean printed all the same (in the patterns of a `match`) is replaced
 there. Last, the text is searched for the name of every declaration in the project's files, written out or
-not; one that shows is reported as `LEAK name`, on which `tools/check.py` writes nothing.
+not; one that shows is reported as `LEAK name`, on which `tools/check.py` writes nothing. So is a definition
+of this project that a term uses, shown or not, and that is not written out: `tools/Facts.lean` keeps off the
+page what is named as Lean names its helpers (`_x`, `match_1`), and an instance named so would be used by
+`a + b` with nothing said of it.
 
 On standard output: `NAME <placeholder> <kind> <name as Facts.lean writes it> <name as Lean prints it>` for
 every declaration that got a placeholder, `ITEM <placeholder>` for those written out (in order), `BREAK <name>`
 for a declaration whose own name has a line break in it, or in whose text a variable, a field or a universe
 has such a name, `LEAK <name>` as above, then `DONE`. (A declaration's own name is the last thing on its `NAME`
-line, as Lean prints it, with `⏎` for a line break in it, here and on a `BREAK` line.)
+line, as Lean prints it, with `⏎` for a line break in it, here and on a `BREAK` or `LEAK` line.)
 
 Tied to the Lean version in `lean-toolchain`.
 -/
@@ -154,6 +157,8 @@ structure Ctx where
   classy : IO.Ref (Std.HashMap FVarId Bool)
   /-- The declarations in which a variable has a name with a line break in it. -/
   broken : IO.Ref (Array Name)
+  /-- The definitions of this project that a term uses and that are not written out (`unwritten`). -/
+  lost : IO.Ref (Array Name)
 
 abbrev M := ReaderT Ctx MetaM
 
@@ -234,6 +239,15 @@ def hasWord (text word : String) : Bool := (replaceWord' text word word).2
 theorem of the project's own files, or one with an internal name, that is not written out by itself. -/
 def auxProof (ctx : Ctx) (env : Environment) (c : Name) : Bool :=
   !ctx.names.contains c && (env.find? c).any (· matches .thmInfo _) && (c.isInternalDetail || ctx.ours.contains c)
+
+/-- Whether `c` is a declaration of this project that is not written out: a definition with a name of the kind
+Lean gives its helpers (`_x`, `match_1`), which `tools/Facts.lean` keeps off the page. In a term it would be
+shown by a name that nothing explains; as an instance that resolution finds, or in an argument that is not
+printed, it would not be shown at all (`instance _add : Add T`, and `a + b` says nothing of it). Not so what
+Lean makes for a `match`, which is printed as the `match` it is, and not a theorem: one that is not written
+out stands in a term only as a proof (`foo._proof_1`), also inside an argument that is not printed. -/
+def unwritten (ctx : Ctx) (env : Environment) (c : Name) : Bool :=
+  ctx.ours.contains c && !ctx.names.contains c && !(env.find? c).any (· matches .thmInfo _) && !isMatcherCore env c
 
 def marked (key : Name) (e : Expr) : Expr := .mdata (KVMap.empty.insert key (.ofBool true)) e
 /-- Printed with all its arguments, `@f a b c`. -/
@@ -486,11 +500,42 @@ def printedWithType (f : Expr) : MetaM Bool := do
   let .const c _ := f | return false
   return c == ``OfNat.ofNat || (← getCoeFnInfo? c).isSome
 
+/-- Whether the reader knows, from where a term stands, what its type is made with: `Fin ?n` says so, a gap
+`?α` does not. -/
+def Known.head (known : Known) : MetaM Bool := do
+  match known with
+  | .all => return true
+  | .nothing => return false
+  | .upTo r =>
+    try
+      let (_, _, type) ← openAbstractMVarsResult r
+      return !(← instantiateMVars type).getAppFn.isMVar
+    catch _ => return false
+
+/-- Whether `f` applied to `n` arguments is a structure made from its fields, which Lean prints without the
+name of its constructor: `⟨a, b⟩`, or `{ x := a, y := b }`. Which structure it is, the text then says only
+where the place the term stands in says it: `⟨3, ⋯⟩` may be a `Fin 4` or an element of a subtype, and two
+structures may have fields of the same names. Not so where the library has a notation for that very
+constructor (`(a, b)`); what this project defines of that kind is switched off. -/
+def headless (env : Environment) (f : Expr) (n : Nat) : Bool :=
+  match f with
+  | .const c _ => match env.find? c with
+    | some (.ctorInfo v) =>
+      isStructure env v.induct && n == v.numParams + v.numFields &&
+        (PrettyPrinter.Delaborator.appUnexpanderAttribute.getValues env c).isEmpty
+    | _ => false
+  | _ => false
+
+/-- Whether `f` is printed as a coercion, `↑x`: without its name. -/
+def isCoercion (f : Expr) : MetaM Bool := do
+  let .const c _ := f | return false
+  return (← getCoeFnInfo? c).isSome
+
 /-- Whether a reader of the printed text can tell the type of `e` from `e` itself, given what they know of
 it from where `e` stands (`known`): a variable (its binder is printed with its type), a proof (printed as its
 statement), a function with printed binder types; and an application all of whose implicit arguments can be
 worked out from the arguments that are printed. `∅` and `Set.univ` cannot, by themselves: of which type is
-not in the text. -/
+not in the text; nor can a structure made from its fields (`headless`). -/
 partial def evident (known : Known) (e : Expr) : MetaM Bool := do
   match e with
   | .mdata _ b => evident known b
@@ -502,6 +547,7 @@ partial def evident (known : Known) (e : Expr) : MetaM Bool := do
     let f := e.getAppFn
     let args := e.getAppArgs
     if ← printedWithType f then return true
+    if headless (← getEnv) f args.size && !(← known.head) then return false
     unless ← evident .nothing f do return false
     let some s ← (try some <$> shape f args catch _ => pure none) | return true
     let mut shows := #[]
@@ -516,7 +562,10 @@ given the placeholder of its parent. `none` for a declaration that is written ou
 def derived? (env : Environment) (n : Name) : Option (Name × String) :=
   match env.find? n with
   | some (.ctorInfo v) => some (v.induct, if isStructure env v.induct then "mk" else s!"ctor{v.cidx + 1}")
-  | some (.recInfo v) => some (v.all.headD v.name, "rec")
+  -- (each type of a `mutual` block has its own, `A.rec` and `B.rec`: each is named after its type)
+  | some (.recInfo v) => match n with
+    | .str p s => some (p, s)
+    | _ => some (v.all.headD v.name, "rec")
   | _ =>
     match env.getProjectionFnInfo? n with
     | some info => match env.find? info.ctorName with
@@ -528,8 +577,13 @@ def derived? (env : Environment) (n : Name) : Option (Name × String) :=
         | .str p s => some (p, s)
         | _ => none
       else match n with
-        -- (what Lean defines such a recursor from: `T.brecOn.go`, `T.brecOn.eq`)
-        | .str (.str p s) t => if isAuxRecursor env (.str p s) then some (p, s ++ "." ++ t) else none
+        -- (what Lean defines such a recursor from, `T.brecOn.go`: the recursor's own definition names it. Any
+        -- other declaration under the recursor's name, `T.casesOn.mine`, is written out like any other.)
+        | .str (.str p s) t =>
+          let made := isAuxRecursor env (.str p s) && match env.find? (.str p s) with
+            | some (.defnInfo v) => (v.value.find? fun e => e.isConstOf n).isSome
+            | _ => false
+          if made then some (p, s ++ "." ++ t) else none
         | _ => none
 
 /-- The class `type` with an unknown in place of each output it has (`γ` in `HAdd α β γ`). Resolution searches
@@ -674,7 +728,7 @@ def expectedOf (ours self : Name → Bool) (vars : Array Expr) (a type : Expr) :
             return e'
           let some (held, holds) ← (try withTransparency .all do
               let held ← path.foldlM step (mkAppN v at_)
-              pure (some (held, ← inferType held))
+              pure (some (held, ← whnf (← inferType held)))
             catch _ => pure none) | return true
           if ← isDefEq holds (← outsOpen asked) then isDefEq held part else return true
         unless same do return false
@@ -746,8 +800,10 @@ this file): instance arguments other than the `expected` one, implicit arguments
 determines, universe levels that no argument shows, and every proof wrapped so that its statement is printed
 from a marked term too. The term is walked with its binders opened, so that "the instance in scope" means
 what it meant when the term was elaborated. `known` is what the reader knows about the type of `e` from where
-it stands. -/
-partial def mark (known : Known) (e : Expr) : M Expr := do
+it stands; `told`, that they know at least what that type is made with: so it is for every argument of an
+application that is printed with all of them, whose own text says what stands where (and for what a function
+that stands there gives), and for the class of an instance argument. -/
+partial def mark (known : Known) (e : Expr) (told : Bool := false) : M Expr := do
   unless e.isFVar || e.isConst || e.isSort || e.isLit || e.isBVar || e.isMVar do
     if ← (try isProof e catch _ => pure false) then
       return mkApp2 (.const ``id [Level.zero]) (← mark .all (← instantiateMVars (← inferType e))) e
@@ -763,7 +819,7 @@ partial def mark (known : Known) (e : Expr) : M Expr := do
     withLocalDecl n bi t fun x => return .forallE n t ((← mark .all (b.instantiate1 x)).abstract #[x]) bi
   | .lam n t b bi =>
     let t ← mark .all t
-    withLocalDecl n bi t fun x => return .lam n t ((← mark (← known.under x) (b.instantiate1 x)).abstract #[x]) bi
+    withLocalDecl n bi t fun x => return .lam n t ((← mark (← known.under x) (b.instantiate1 x) told).abstract #[x]) bi
   | .letE n t v b nd =>
     let v ← mark (← Known.of t) v
     let t ← mark .all t
@@ -774,6 +830,8 @@ partial def mark (known : Known) (e : Expr) : M Expr := do
     let f := e.getAppFn
     let args := e.getAppArgs
     let s ← (try shape f args catch _ => pure {})
+    -- (a coercion is printed as `↑x`, without its name: what it asks of `x` is then not in the text)
+    let coercion ← isCoercion f
     let n := s.kinds.size
     let explicit (i : Nat) : Bool := s.kinds[i]? == some .default
     -- What the reader knows of the implicit arguments to begin with: those in the type of the whole, where
@@ -813,17 +871,20 @@ partial def mark (known : Known) (e : Expr) : M Expr := do
     for h : i in [0:args.size] do
       match s.kinds[i]? with
       | some .instImplicit =>
-        out := out.push (← if !usual[i]! then inFull args[i] else if odd || built then mark .nothing args[i] else pure args[i])
+        out := out.push (← if !usual[i]! then inFull args[i] else if odd || built then mark .nothing args[i] true else pure args[i])
       | some .implicit | some .strictImplicit =>
         -- (printed only with all the arguments; left as it is otherwise, for the notation that expects it so)
-        out := out.push (← if odd then mark .nothing args[i] else pure args[i])
+        out := out.push (← if odd then mark .nothing args[i] true else pure args[i])
       | some .default =>
         let rest := s.determined shows base (skip := some i)
-        out := out.push (← mark (← s.argType f args rest i) args[i])
+        out := out.push (← mark (← if coercion then pure .nothing else s.argType f args rest i) args[i] odd)
       | none => out := out.push (← mark .nothing args[i])
     let e := mkAppN (← mark .nothing f) out
     if odd then return explicitly e
-    return if ascribe && !(← printedWithType f) then withItsType e else e
+    -- A structure made from its fields is printed without the name of its constructor: it is printed with its
+    -- type where the place it stands in does not say which structure it is.
+    let bare := headless env f args.size && !told && !(← known.head)
+    return if (ascribe || bare) && !(← printedWithType f) then withItsType e else e
   | _ => return e
 
 /-- An instance that is to be printed in full: the applications along its instance arguments are marked to be
@@ -838,7 +899,7 @@ partial def inFull (e : Expr) : M Expr := do
     let infos ← try pure (← getFunInfoNArgs f args.size).paramInfo catch _ => pure #[]
     let mut out := #[]
     for h : i in [0:args.size] do
-      out := out.push (← if infos[i]?.any (·.isInstImplicit) then inFull args[i] else mark .nothing args[i])
+      out := out.push (← if infos[i]?.any (·.isInstImplicit) then inFull args[i] else mark .nothing args[i] true)
     return explicitly (mkAppN (← mark .nothing f) out)
   | .lam n t b bi =>
     let t ← mark .all t
@@ -854,19 +915,32 @@ def lineBreak : Name → Bool
   | .num p _ => lineBreak p
   | .anonymous => false
 
+/-- `e`, a term as it is marked, without its proofs: each stands in it as `id statement proof` (`mark`), and
+only the statement is printed. -/
+partial def proofless (e : Expr) : Expr :=
+  e.replace fun e =>
+    if e.isAppOfArity ``id 2 && e.getAppFn.constLevels! == [Level.zero] then
+      some (mkApp e.appFn!.appFn! (proofless e.appFn!.appArg!))
+    else none
+
 /-- What is done to every term before it is printed, in both texts (see the head of this file). Each is a
 type, or a value under its printed type. A variable in it whose name has a line break is reported: in the term
 as it is marked, where the statement of every proof stands, also of one that Lean keeps as a declaration apart
-(`d._proof_1`) and that is in no term before. -/
+(`d._proof_1`) and that is in no term before. So is a definition of this project that the term uses outside
+its proofs and that is not written out (`unwritten`): in the whole term, printed or not. -/
 def prepare (e : Expr) (type? : Option Expr := none) : M Expr := do
   let marked ← withLCtx {} {} do
     mark (← match type? with | some type => Known.of type | none => pure .all) e
+  let ctx ← read
   let odd := marked.find? fun
     | .lam n .. | .forallE n .. | .letE n .. => lineBreak n
     | _ => false
   if odd.isSome then
-    let ctx ← read
     ctx.broken.modify fun known => if known.contains ctx.current then known else known.push ctx.current
+  let env ← getEnv
+  let lost := (proofless (plain marked)).getUsedConstants.filter (unwritten ctx env)
+  unless lost.isEmpty do
+    ctx.lost.modify fun known => lost.foldl (fun known c => if known.contains c then known else known.push c) known
   return plain marked
 
 /-- The declarations of this project that `e` mentions, each with the universe levels it is used at, added
@@ -1171,6 +1245,7 @@ unsafe def main (args : List String) : IO UInt32 := do
     IO.println s!"NAME {names[n]!} {kinds[n]!} {token} {shown n}"
   let ctxCore : Core.Context := { fileName := "<text>", fileMap := default, options := options, maxHeartbeats := 0 }
   let broken ← IO.mkRef (#[] : Array Name)
+  let lost ← IO.mkRef (#[] : Array Name)
   let run (anon : Bool) : IO (Array (Name × String)) := do
     let act : M (Array (Name × String)) := do
       let mut out := #[]
@@ -1183,7 +1258,7 @@ unsafe def main (args : List String) : IO UInt32 := do
         if let some text ← withReader (fun c => { c with current := n }) (item n) then out := out.push (n, text)
       return out
     let (out, _, _) ← (act.run { names, anon, ours := ourConsts.foldl (·.insert ·) {}, asked := ← IO.mkRef {},
-                                 classy := ← IO.mkRef {}, broken }).toIO ctxCore { env }
+                                 classy := ← IO.mkRef {}, broken, lost }).toIO ctxCore { env }
     return out
   let join (items : Array (Name × String)) (anon : Bool) : String := Id.run do
     let mut out := ""
@@ -1207,7 +1282,8 @@ unsafe def main (args : List String) : IO UInt32 := do
   -- (first the declarations that are named so themselves, then those with such a name in them)
   for n in wanted.filter lineBreak ++ (← broken.get).filter (fun n => wanted.contains n && !lineBreak n) do
     IO.println s!"BREAK {shown n}"
-  -- Then no name of this project may be left: not of a declaration that was written out, and not of any other
+  -- Then no declaration of this project may be used that is not written out: not in a term, shown or not
+  -- (`unwritten`), and not by a name in the text, of a declaration that was written out or of any other
   -- declaration in the project's files (a tactic block kept for a default value, a helper Lean made up). The
   -- text is cut into the words that can be names, and each word, and each beginning of it that ends before a
   -- dot, is looked up among the project's names. A name with no dot in it is looked for only if it was
@@ -1218,6 +1294,9 @@ unsafe def main (args : List String) : IO UInt32 := do
     let w := spelled c
     if w.contains '.' && !c.hasMacroScopes then ours := ours.insert w
   let mut leaked : Std.HashSet String := {}
+  for c in ← lost.get do
+    leaked := leaked.insert (spelled c)
+    IO.println s!"LEAK {shown c}"
   for word in words anonText do
     let parts := word.splitOn "."
     for k in [1:parts.length + 1] do

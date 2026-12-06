@@ -57,6 +57,10 @@ the other guides; these are the ones that are only sometimes useful. Read them o
 - `lake check` may not terminate on a large project; do not wait on it. The gate is the check.
 - Name every `local instance`: anonymous ones get the same auto-name in every file of a namespace, and two such
   files cannot be imported together, which the gate does.
+- Do not begin the name of a definition or an instance with `_`, and do not name one `match_1`, `proof_1` or
+  `eq_1`: Lean names its own helpers so, such a declaration is kept off the mathematician's page, and a main
+  statement that uses one is refused when that page is written (`--translate`). Put the paper's declarations in
+  a namespace, for the same page.
 - `rfl` between two instances of one construction (the same structure built from two different pieces of data)
   can time out in the kernel: prove one-sided `rfl` lemmas and chain them.
 - `lake env` resets `LEAN_PATH`: to compile against an extra olean directory, put that directory first, with

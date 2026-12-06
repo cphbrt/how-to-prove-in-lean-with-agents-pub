@@ -921,12 +921,16 @@ def written_out(F, names):
         sys.exit("Could not write out the statements (tools/Text.lean):\n" + (messages + log)[-3000:])
     leaks = [l.split(" ", 1)[1] for l in lines if l.startswith("LEAK ")]
     if leaks:
-        sys.exit("Could not write out the statements with their names withheld: the text Lean printed still shows "
-                 + ", ".join(leaks[:8]) + (" …" if len(leaks) > 8 else "") + ". Nothing was written. (Two known causes. A "
-                 "declaration with no namespace whose name is also the name of a bound variable: put the paper's "
-                 "declarations in a namespace. A helper declaration that Lean shows by name inside a statement: "
-                 "state it so that the helper is not needed, or file an issue of kind \"environment\" with this message, "
-                 "docs/7-issues.md.)")
+        sys.exit("Could not write out the statements with their names withheld: a statement, or a definition under "
+                 "one, uses " + ", ".join(leaks[:8]) + (" …" if len(leaks) > 8 else "")
+                 + (" (⏎ stands for a line break in the name)" if any("⏎" in l for l in leaks) else "")
+                 + ", which is not written out, or the text Lean printed still shows that name. Nothing was written. "
+                 "(Three known causes. A definition or an instance named as Lean names its own helpers, with a part "
+                 "that begins with `_` or is `match_1`, `proof_1` or `eq_1`: such a declaration is kept off the page, "
+                 "so give it another name. A declaration with no namespace whose name is also the name of a bound "
+                 "variable: put the paper's declarations in a namespace. A helper declaration of Lean's making that "
+                 "Lean shows by name inside a statement: state it so that the helper is not needed, or file an issue "
+                 "of kind \"environment\" with this message, docs/7-issues.md.)")
     rows = [tuple(w[1:]) for w in (l.split(" ", 4) for l in lines) if w[0] == "NAME" and len(w) == 5]
     anon, real = (d / "text.anon").read_text(), (d / "text.real").read_text()
     # A name is written on one line. Lean takes a line break in a name (`«a⏎b»`) and prints it as one: in the
