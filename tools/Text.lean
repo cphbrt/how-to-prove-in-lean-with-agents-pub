@@ -94,10 +94,9 @@ not; one that shows is reported as `LEAK name`, on which `tools/check.py` writes
 
 On standard output: `NAME <placeholder> <kind> <name as Facts.lean writes it> <name as Lean prints it>` for
 every declaration that got a placeholder, `ITEM <placeholder>` for those written out (in order), `BREAK <name>`
-for a declaration in whose text a variable, a field, a constructor or a universe has a name with a line break
-in it, `LEAK <name>` as above, then
-`DONE`. (A declaration's own name is the last thing on its `NAME` line, as Lean prints it; one with a line
-break in it does not end there, which `tools/check.py` tells by its `«` without a `»`.)
+for a declaration whose own name has a line break in it, or in whose text a variable, a field or a universe
+has such a name, `LEAK <name>` as above, then `DONE`. (A declaration's own name is the last thing on its `NAME`
+line, as Lean prints it, with `⏎` for a line break in it, here and on a `BREAK` line.)
 
 Tied to the Lean version in `lean-toolchain`.
 -/
@@ -528,29 +527,44 @@ def derived? (env : Environment) (n : Name) : Option (Name × String) :=
         match n with
         | .str p s => some (p, s)
         | _ => none
-      else none
+      else match n with
+        -- (what Lean defines such a recursor from: `T.brecOn.go`, `T.brecOn.eq`)
+        | .str (.str p s) t => if isAuxRecursor env (.str p s) then some (p, s ++ "." ++ t) else none
+        | _ => none
 
 /-- The class `type` with an unknown in place of each output it has (`γ` in `HAdd α β γ`). Resolution searches
 with the outputs open and only then compares; so a candidate that gives another output is a candidate all the
-same, to it and to a reader: under `(h : HAdd ℕ ℕ T)` the sum of two numbers may be a number or a `T`. -/
+same, to it and to a reader: under `(h : HAdd ℕ ℕ T)` the sum of two numbers may be a number or a `T`. As
+resolution does it: under the binders of a family of instances (`[∀ i, Out i ℕ β]`), behind a reducible name for
+the class or the family, and with each unknown of the type that the earlier ones leave it (`(β : outParam Type)
+(b : outParam β)`). -/
 def outsOpen (type : Expr) : MetaM Expr := do
   let type ← instantiateMVars type
-  let .const c _ := type.getAppFn | return type
-  let some places := getOutParamPositions? (← getEnv) c | return type
-  let mut args := type.getAppArgs
-  for p in places do
-    if h : p < args.size then args := args.set p (← mkFreshExprMVar (← inferType args[p]))
-  return mkAppN type.getAppFn args
+  forallTelescopeReducing type fun xs body => do
+    let body ← whnfR body
+    let f := body.getAppFn
+    let .const c _ := f | return type
+    let some places := getOutParamPositions? (← getEnv) c | return type
+    if places.isEmpty then return type
+    let mut fType ← inferType f
+    let mut args := #[]
+    for a in body.getAppArgs do
+      let .forallE _ d b _ ← whnf fType | return type
+      let a ← if places.contains args.size then mkFreshExprMVar d else pure a
+      args := args.push a
+      fType := b.instantiate1 a
+    mkForallFVars xs (mkAppN f args)
 
 /-- Whether the variable `x` is one a reader could take for an instance though Lean does not: its type is a
 class, or a family of them, under a name that is defined to be one (`def MyMetric (X : Type) := MetricSpace X`
 and `(m : MyMetric ℝ)`: Lean looks through such a name only when it is an `abbrev`, and a reader cannot know
-which it is). A proof is not looked at: which proof it is changes nothing. -/
+which it is; nor whether it is marked `@[irreducible]`, which is not in the text they are given, so every name
+is looked through here). A proof is not looked at: which proof it is changes nothing. -/
 def holdsClass (x : Expr) : MetaM Bool := do
   try
     let type ← instantiateMVars (← inferType x)
     if ← isProp type then return false
-    withNewMCtxDepth do
+    withNewMCtxDepth <| withTransparency .all do
       let (_, _, body) ← forallMetaTelescopeReducing type
       let .const c _ := (← whnf body).getAppFn | return false
       return isClass (← getEnv) c
@@ -583,8 +597,8 @@ variable nor an instance of the library; and no variable in scope (`vars`: those
 those a reader could, `holdsClass`) may provide another in place of an instance of the library that it uses,
 or of a rule by which it is built. A candidate counts whatever output it gives (`outsOpen`). And a reader must
 be able to look up what they assume: whatever of this project (`ours`) the instance found is made of must be
-named in `a` itself, and it must not be made of the declaration that is being written out (`self`: a
-definition by recursion, which names itself in its own text); nor may `a` be written with a definition of this
+named in `a` itself, and it must not be made of the declaration that is being written out or of one defined
+together with it (`self`: a definition by recursion, which names itself in its own text); nor may `a` be written with a definition of this
 project that the instance found is not made of. An instance of `Decidable` always passes: which one an `if`
 uses does not change its value, and Lean's own choice (`Classical.propDecidable` under `open Classical`) says
 nothing. -/
@@ -611,14 +625,15 @@ def expectedOf (ours self : Name → Bool) (vars : Array Expr) (a type : Expr) :
     -- is not made of: a structure the paper sets up itself, put where the library's is the same by definition
     -- (`@Add.add ℕ mySemigroup.toAdd a b`). What a reader would miss there is not "the usual instance" but
     -- that the statement speaks of that definition: `a` is printed. (A type of this project is not counted,
-    -- nor a name it gives to a type: under another name for its type the instance is the same instance. Nor
+    -- nor a name it gives to a type: under another name for its type the instance is the same instance. A
+    -- relation or a property the project defines is counted: `@LE.le ℕ ⟨myLE⟩ a b` speaks of `myLE`. Nor
     -- is a theorem: which proof stands in an instance changes nothing, and Lean puts the proofs inside a
     -- definition into theorems of its own making.)
     let made := found.getUsedConstants.map home
     let value (c : Name) : MetaM Bool := do
       match env.find? (home c) with
       | some ci@(.defnInfo _) | some ci@(.opaqueInfo _) | some ci@(.axiomInfo _) =>
-        return !(← forallTelescopeReducing ci.type fun _ body => return body.isSort)
+        return !(← forallTelescopeReducing ci.type fun _ body => return body.isSort && !body.isProp)
       | _ => return false
     if ← a.getUsedConstants.anyM (fun c => pure (ours c && !made.contains (home c)) <&&> value c) then return false
     -- From here on the question is what a reader could take the instance to be, and the instance they do
@@ -644,21 +659,24 @@ def expectedOf (ours self : Name → Bool) (vars : Array Expr) (a type : Expr) :
     -- from a family of them): a variable whose structure holds what is asked for, as a metric space holds a
     -- distance. A variable that is a family (`h : ∀ i, MetricSpace (X i)`) holds it at each index. The class
     -- of a variable is looked for behind any name for it, also one that Lean itself does not look through
-    -- (`whnf`, not `whnfR`: see `holdsClass`).
+    -- (`whnf` with every name opened, not `whnfR`: see `holdsClass`).
     let agrees (part asked : Expr) : MetaM Bool := do
       let .const target _ := asked.getAppFn | return true
       for v in vars do
         let same ← withNewMCtxDepth do
-          let (at_, _, body) ← forallMetaTelescopeReducing (← instantiateMVars (← inferType v))
-          let .const cls _ := (← whnf body).getAppFn | return true
+          let (at_, _, body) ← withTransparency .all <| forallMetaTelescopeReducing (← instantiateMVars (← inferType v))
+          let .const cls _ := (← withTransparency .all <| whnf body).getAppFn | return true
           let some path := (if cls == target then some [] else getPathToBaseStructure? env target cls) | return true
           let step (e : Expr) (proj : Name) : MetaM Expr := do     -- (`S.toP`, of the parameters of `S` and then `e : S …`)
             let t ← whnf (← instantiateMVars (← inferType e))
             let e' := mkAppN (.const proj t.getAppFn.constLevels!) (t.getAppArgs.push e)
             check e'
             return e'
-          let some held ← (try some <$> path.foldlM step (mkAppN v at_) catch _ => pure none) | return true
-          if ← isDefEq (← inferType held) (← outsOpen asked) then isDefEq held part else return true
+          let some (held, holds) ← (try withTransparency .all do
+              let held ← path.foldlM step (mkAppN v at_)
+              pure (some (held, ← inferType held))
+            catch _ => pure none) | return true
+          if ← isDefEq holds (← outsOpen asked) then isDefEq held part else return true
         unless same do return false
       return true
     unless ← allParts found type agrees do return false
@@ -712,7 +730,13 @@ def expected (a type : Expr) : M Bool := do
   let vars ← candidates
   let key := (a, type, vars.map (·.fvarId!), ctx.current)
   if let some known := (← ctx.asked.get)[key]? then return known
-  let answer ← expectedOf ctx.ours.contains (· == ctx.current) vars a type
+  -- (with it, the definitions of its `mutual` block: each names the others in its own text)
+  let block := match (← getEnv).find? ctx.current with
+    | some (.defnInfo v) => v.all
+    | some (.opaqueInfo v) => v.all
+    | some (.thmInfo v) => v.all
+    | _ => []
+  let answer ← expectedOf ctx.ours.contains (fun c => c == ctx.current || block.contains c) vars a type
   ctx.asked.modify (·.insert key answer)
   return answer
 
@@ -779,16 +803,17 @@ partial def mark (known : Known) (e : Expr) : M Expr := do
       usual := usual.push ok
       if !ok || (s.implicit i && !det[i]! && !s.inResult[i]!) then odd := true
       if s.implicit i && !det[i]! && s.inResult[i]! then ascribe := true
-    -- An instance argument that is the one a reader assumes is not printed, and is left as it is; but of a
-    -- constructor Lean may print it all the same, field by field in braces (`{ add := …, add_assoc := … }`:
-    -- the part for a class that is extended is an instance argument of `mk`). What is printed is marked.
+    -- An instance argument that is the one a reader assumes is not printed, and is left as it is; but it is
+    -- printed all the same where the application is printed with all its arguments (`odd`), and of a
+    -- constructor Lean may print it field by field in braces (`{ add := …, add_assoc := … }`: the part for a
+    -- class that is extended is an instance argument of `mk`). What is printed is marked.
     let env ← getEnv
     let built := f.constName?.any fun c => (env.find? c).any (· matches .ctorInfo _)
     let mut out := #[]
     for h : i in [0:args.size] do
       match s.kinds[i]? with
       | some .instImplicit =>
-        out := out.push (← if !usual[i]! then inFull args[i] else if built then mark .nothing args[i] else pure args[i])
+        out := out.push (← if !usual[i]! then inFull args[i] else if odd || built then mark .nothing args[i] else pure args[i])
       | some .implicit | some .strictImplicit =>
         -- (printed only with all the arguments; left as it is otherwise, for the notation that expects it so)
         out := out.push (← if odd then mark .nothing args[i] else pure args[i])
@@ -830,16 +855,19 @@ def lineBreak : Name → Bool
   | .anonymous => false
 
 /-- What is done to every term before it is printed, in both texts (see the head of this file). Each is a
-type, or a value under its printed type. A variable in it whose name has a line break is reported. -/
+type, or a value under its printed type. A variable in it whose name has a line break is reported: in the term
+as it is marked, where the statement of every proof stands, also of one that Lean keeps as a declaration apart
+(`d._proof_1`) and that is in no term before. -/
 def prepare (e : Expr) (type? : Option Expr := none) : M Expr := do
-  let odd := e.find? fun
+  let marked ← withLCtx {} {} do
+    mark (← match type? with | some type => Known.of type | none => pure .all) e
+  let odd := marked.find? fun
     | .lam n .. | .forallE n .. | .letE n .. => lineBreak n
     | _ => false
   if odd.isSome then
     let ctx ← read
     ctx.broken.modify fun known => if known.contains ctx.current then known else known.push ctx.current
-  return plain (← withLCtx {} {} do
-    mark (← match type? with | some type => Known.of type | none => pure .all) e)
+  return plain marked
 
 /-- The declarations of this project that `e` mentions, each with the universe levels it is used at, added
 to `init`. -/
@@ -1040,7 +1068,13 @@ def recursion? (n : Name) : M (Option (String × Array (Name × List Level))) :=
     let some eq ← getUnfoldEqnFor? n (nonRec := false) | return none
     let type := (← getConstInfo eq).type
     withPlaceholders #[type] fun rename occs => do
-      let text := s!"  -- defined by recursion; this is the equation Lean proved for it:\n{indent (← render (← rename type)) "    "}"
+      -- (definitions of a `mutual` block: the others come with it, above or below, and the reader is told)
+      let others ← match ← getConstInfo n with
+        | .defnInfo v => (v.all.filter (· != n)).mapM shown
+        | _ => pure []
+      let together := if others.isEmpty then "" else
+        s!"  -- defined together with {", ".intercalate (others.map toString)}: they refer to one another\n"
+      let text := s!"{together}  -- defined by recursion; this is the equation Lean proved for it:\n{indent (← render (← rename type)) "    "}"
       return some (text, occs)
   catch _ => return none
 
@@ -1129,10 +1163,12 @@ unsafe def main (args : List String) : IO UInt32 := do
   for n in wanted do
     if let some (parent, suffix) := derived? env n then
       let base := names.getD parent (Name.mkSimple "Other")
-      names := names.insert n (.str base suffix)
+      names := names.insert n ((suffix.splitOn ".").foldl .str base)
       kinds := kinds.insert n "part"
+  -- (A name with a line break in it is reported below, `BREAK`; here and there it is shown on one line.)
+  let shown (n : Name) : String := (((privateToUserName n).toString.replace "\r\n" "⏎").replace "\n" "⏎").replace "\r" "⏎"
   for n in wanted, token in tokens do
-    IO.println s!"NAME {names[n]!} {kinds[n]!} {token} {privateToUserName n}"
+    IO.println s!"NAME {names[n]!} {kinds[n]!} {token} {shown n}"
   let ctxCore : Core.Context := { fileName := "<text>", fileMap := default, options := options, maxHeartbeats := 0 }
   let broken ← IO.mkRef (#[] : Array Name)
   let run (anon : Bool) : IO (Array (Name × String)) := do
@@ -1140,12 +1176,9 @@ unsafe def main (args : List String) : IO UInt32 := do
       let mut out := #[]
       for n in wanted do
         if (derived? env n).isSome then continue
-        -- (the names that are printed with a declaration and are in no term: its universe parameters, the
-        -- constructors of a type, the fields of a structure)
-        let own := match env.find? n with
-          | some (.inductInfo v) => v.levelParams ++ v.ctors ++ (if isStructure env n then (getStructureFields env n).toList else [])
-          | some ci => ci.levelParams
-          | none => []
+        -- (the names that are printed with a declaration and are in no term and no declaration by
+        -- themselves: its universe parameters. A constructor is a declaration; a field is a variable of one.)
+        let own := ((env.find? n).map (·.levelParams)).getD []
         if own.any lineBreak then broken.modify fun known => if known.contains n then known else known.push n
         if let some text ← withReader (fun c => { c with current := n }) (item n) then out := out.push (n, text)
       return out
@@ -1171,7 +1204,9 @@ unsafe def main (args : List String) : IO UInt32 := do
   for p in asked "ANON" do IO.FS.writeFile p anonText
   for p in asked "REAL" do IO.FS.writeFile p (join real false)
   for (n, _) in anon do IO.println s!"ITEM {names[n]!}"
-  for n in (← broken.get).filter wanted.contains do IO.println s!"BREAK {privateToUserName n}"
+  -- (first the declarations that are named so themselves, then those with such a name in them)
+  for n in wanted.filter lineBreak ++ (← broken.get).filter (fun n => wanted.contains n && !lineBreak n) do
+    IO.println s!"BREAK {shown n}"
   -- Then no name of this project may be left: not of a declaration that was written out, and not of any other
   -- declaration in the project's files (a tactic block kept for a default value, a helper Lean made up). The
   -- text is cut into the words that can be names, and each word, and each beginning of it that ends before a

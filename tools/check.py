@@ -860,8 +860,8 @@ this kind (`∫`, `∫⁻`, `⨆`, `⨅`, `⋃`, `⋂`) take in everything up to
 printed parentheses wherever the other reading is the one meant.
 
 A line that begins with `--` under a declaration says something the printed text does not show. The
-declarations come lowest first: each uses only Mathlib and the ones above it (types that are defined together
-refer to one another)."""
+declarations come lowest first: each uses only Mathlib and the ones above it (those that are defined together
+refer to one another, and a line under each says so)."""
 VERSION = r"[0-9a-f]{16}-[0-9a-f]{8}"
 
 def main_names(pdir):
@@ -929,17 +929,21 @@ def written_out(F, names):
                  "docs/7-issues.md.)")
     rows = [tuple(w[1:]) for w in (l.split(" ", 4) for l in lines) if w[0] == "NAME" and len(w) == 5]
     anon, real = (d / "text.anon").read_text(), (d / "text.real").read_text()
-    # A name is written on one line. Lean takes a line break in a name (`«a⏎b»`) and prints it as one: such a
-    # name would not end on its line of the printer's answer (its `«` is then without a `»`, and what follows
-    # could pass for a line about another declaration: the lines must be those asked for, one for each, in
-    # order), and in the text it could end the code block the text is shown in, pass for the heading of
-    # another declaration, or put any line it likes under one. The printer says where a variable is named so.
+    # A name is written on one line. Lean takes a line break in a name (`«a⏎b»`) and prints it as one: in the
+    # text such a name could end the code block the text is shown in, pass for the heading of another
+    # declaration, or put any line it likes under one. The printer says which declaration is named so, or has a
+    # variable, a field or a universe parameter named so (`BREAK`, with `⏎` for the break). Its answer is held
+    # to its form besides: a name that does not end on its line (its `«` is then without a `»`; what follows
+    # could pass for a line about another declaration), and the lines must be those asked for, one for each,
+    # in order.
     cut = [name for _, _, _, name in rows if name.count("«") != name.count("»")]
     inside = [l.split(" ", 1)[1] for l in lines if l.startswith("BREAK ")]
     if (cut or inside or [token for _, _, token, _ in rows] != order or len(items_of(real)) != len(items_of(anon))
             or re.search(r"(?m)^[ \t]*(?:`{3,}|~{3,}[ \t]*$)", real + "\n" + anon)):
         where = (f"the declaration whose name begins {cut[0]!r}" if cut else
-                 f"a variable in {inside[0]}" if inside else "a declaration or a variable")
+                 "a declaration or a variable" if not inside else
+                 f"the declaration {inside[0]!r}, where ⏎ stands for the line break" if "⏎" in inside[0] else
+                 f"a variable, a field or a universe parameter of {inside[0]}")
         sys.exit("Could not write out the statements: a name in the Lean source holds a line break "
                  f"({where}). A name is written on one line: with a line break in it, the text Lean prints could show "
                  "a line that is not there, to the translator and on the mathematician's page. Nothing was written. "

@@ -2439,12 +2439,22 @@ KINDS = """\
     private def hidden (n : Nat) : Nat := n + 2
     theorem uses_hidden : hidden 1 = 3 := rfl
 
+    mutual
+    def isEven : Nat → Bool
+      | 0 => true
+      | n + 1 => isOdd n
+    def isOdd : Nat → Bool
+      | 0 => false
+      | n + 1 => isEven n
+    end
+    theorem even_two : isEven 2 = true := rfl
+
     theorem «odd-name» : (1 : Nat) = 1 := rfl
     end P
     """
 KIND_CLAIMS = {"P.secret": "DEFINED", "P.about_secret": "PROVED", "P.Even'": "DEFINED", "P.odd_one": "PROVED", "P.Tree": "DEFINED",
                "P.tree_claim": "PROVED", "P.halves": "DEFINED", "P.halves_zero": "PROVED", "P.upoly": "PROVED",
-               "P.hidden": "DEFINED", "P.uses_hidden": "PROVED", "P.«odd-name»": "PROVED"}
+               "P.hidden": "DEFINED", "P.uses_hidden": "PROVED", "P.even_two": "PROVED", "P.«odd-name»": "PROVED"}
 
 def kinds_world():
     def make():
@@ -2471,7 +2481,7 @@ class Kinds(GateTest):
         code, st, out = p.check()
         self.assertEqual((code, problems(out)), (0, []), out)
         self.assertEqual(st, KIND_CLAIMS, out)
-        self.assertIn("p: 5 defined, 7 proved of 12 claims; 0 not yet frozen", out)
+        self.assertIn("p: 5 defined, 8 proved of 13 claims; 0 not yet frozen", out)
 
     def test_opaque_constant(self):
         self.edited("opaque secret : Nat", "opaque secret : Int", ["P.secret", "P.about_secret"])
@@ -2487,6 +2497,12 @@ class Kinds(GateTest):
     def test_nested_inductive_type(self):
         out = self.edited("  | node : List Tree → Tree\n", "  | node : List Tree → Tree\n  | tip : Tree\n", ["P.Tree", "P.tree_claim"])
         self.assertIn("P.Tree.tip (now used)", note(out, "P.tree_claim"))
+
+    def test_definitions_of_a_mutual_block(self):
+        # Lean compiles each definition of a `mutual` block into a term that does not name the others. A change
+        # in the one that the claim does not name is noticed all the same, and is named.
+        out = self.edited("  | 0 => false\n", "  | 0 => true\n", ["P.even_two"])
+        self.assertIn("P.isOdd (changed)", note(out, "P.even_two"))
 
     def test_definition_by_well_founded_recursion(self):
         out = self.edited("else halves (n / 2) + 1", "else halves (n / 2) + 2", ["P.halves", "P.halves_zero"])
@@ -4529,8 +4545,11 @@ class Text(GateTest):
                 # a reading that gives the term that is there is still taken; a head printed with `@` keeps its level
                 "Z.Ph.{0} x → @Z.Ph.{1} (1 : Nat) x",
                 # what the instance a reader assumes gives for an out-parameter is tried like any other reading
-                "@Z.BadHAdd (1 : Nat) (3 : Nat) inferInstance x → @Z.BadHAdd (3 : Nat) (1 : Nat) inferInstance x",
-                "(@Z.BadOut (2 : Nat) inferInstance y → @Z.BadOut (1 : Nat) inferInstance y) ∧ Z.GoodOut y",
+                # (and the instance is printed there, with all the arguments: it is marked like any printed term)
+                "@Z.BadHAdd (1 : Nat) (3 : Nat) (inferInstance : HAdd (Fin (4 : Nat)) (Fin (4 : Nat)) (Fin ((1 : Nat) + (3 : Nat)))) x → "
+                "@Z.BadHAdd (3 : Nat) (1 : Nat) (inferInstance : HAdd (Fin (4 : Nat)) (Fin (4 : Nat)) (Fin ((3 : Nat) + (1 : Nat)))) x",
+                "(@Z.BadOut (2 : Nat) (inferInstance : Z.HasCarrier Nat (Z.Carrier (2 : Nat))) y → "
+                "@Z.BadOut (1 : Nat) (inferInstance : Z.HasCarrier Nat (Z.Carrier (1 : Nat))) y) ∧ Z.GoodOut y",
                 # a level that only an instance argument holds is shown by nothing
                 "theorem Z.insts : Z.LevelPred.{0} → Z.LevelPred.{1}",
                 # the library's instance where variables in scope build one, or provide the class as a parent (and
@@ -4888,7 +4907,9 @@ class Text(GateTest):
         # for a class that is extended is an instance argument: left unmarked where it is the usual one, Lean
         # printed it in braces all the same, with the name of a proof this project's file made up.
         names = ["R.outVar", "R.outUnder", "R.outAlone", "R.outOnly", "R.outRule", "R.outRuleAlone", "R.vecZero", "R.alias",
-                 "R.aliasTwo", "R.aliasAlone", "R.ctor", "R.vecAtZero", "R.ctorPlain"]
+                 "R.aliasTwo", "R.aliasAlone", "R.ctor", "R.vecAtZero", "R.ctorPlain", "R.outFamVar", "R.outFamAb",
+                 "R.outFamRule", "R.depOutUnder", "R.aliasIrred", "R.aliasFam", "R.aliasIrredFam", "R.haveInst", "R.mutZero",
+                 "R.oddUnmarked", "R.oddProofs", "R.usesMyLE", "R.libAdd", "R.outAbbrev", "R.outAbbShown"]
         p = self.project(Project({"Papers/R/Statements.lean": """            namespace R
             class Out (α : Type) (β : outParam Type) where
               val : Nat
@@ -4954,6 +4975,86 @@ class Text(GateTest):
               neg_add_cancel := Int.add_left_neg
               sub_eq_add_neg := @Int.sub_eq_add_neg
             theorem ctorPlain : @Neg.neg Int intGroup2.toNeg 1 = -1 := sorry
+            class OutI (i : Bool) (α : Type) (β : outParam Type) where
+              val : Nat
+            instance (priority := high) outINat (i : Bool) : OutI i Nat Nat := ⟨0⟩
+            def UseFam {β : Type} [∀ (i : Bool), OutI i Nat β] : Prop := Nonempty β
+            theorem outFamVar (h : ∀ (i : Bool), OutI i Nat Empty) : @UseFam Empty h := sorry
+            abbrev OutFam (β : Type) : Type := ∀ (i : Bool), OutI i Nat β
+            def UseAb {β : Type} [OutFam β] : Prop := Nonempty β
+            theorem outFamAb (h : OutFam Empty) : @UseAb Empty h := sorry
+            class ResI (i : Bool) (α : Type) (β : outParam Type) where
+              val : Nat
+            instance resINat (i : Bool) : ResI i Nat Nat := ⟨0⟩
+            instance (priority := 10) resIFromTag {i : Bool} {α β : Type} [h : Tag α β] : ResI i α β := ⟨h.t⟩
+            def UseResFam {β : Type} [∀ (i : Bool), ResI i Nat β] : Prop := Nonempty β
+            theorem outFamRule (t : Tag Nat Empty) : @UseResFam Nat (fun i => resINat i) := sorry
+            class DepOut (α : Type) (β : outParam Type) (b : outParam β) where
+              val : Nat
+            instance (priority := high) depNat : DepOut Nat Nat 0 := ⟨0⟩
+            instance (priority := high) depNat2 : DepOut Nat Nat 0 := depNat
+            instance (priority := high) depNat3 : DepOut Nat Nat 0 := depNat
+            instance (priority := high) depNat4 : DepOut Nat Nat 0 := depNat
+            instance (priority := high) depNat5 : DepOut Nat Nat 0 := depNat
+            class DepSub (α : Type) extends DepOut α Bool true
+            def UseDep {β : Type} {b : β} [DepOut Nat β b] : Prop := Nonempty β
+            theorem depOutUnder (h : DepSub Nat) : @UseDep Nat 0 depNat5 := sorry
+            @[irreducible] def HardMtr (X : Type) : Type := Mtr X
+            @[irreducible] def HardFam : Type := Bool → Mtr Nat
+            theorem aliasIrred (m : HardMtr Nat) (x y : Nat) : Dst.d x y = 0 := sorry
+            theorem aliasFam (h : Bool → MyMtr Nat) (x y : Nat) : Dst.d x y = 0 := sorry
+            theorem aliasIrredFam (h : HardFam) (x y : Nat) : Dst.d x y = 0 := sorry
+            class Key (X : Type) where
+              k : Nat
+            class Val (X : Type) where
+              val : Nat
+            instance (priority := 10) fromKey [Key Nat] : Val Nat := ⟨1⟩
+            theorem haveInst (k : Key Nat) : let r1 : Val Nat := ⟨0⟩; @Val.val Nat ⟨0⟩ = 0 := sorry
+            mutual
+            inductive MA : Type where
+              | zero : MA
+              | succ : MB → MA
+            inductive MB : Type where
+              | wrap : MA → MB
+            end
+            mutual
+            def sizeA : MA → Nat
+              | .zero => 0
+              | .succ b => sizeB b + 1
+            def sizeB : MB → Nat
+              | .wrap a => sizeA a
+            end
+            mutual
+            def auxM : (b : MB) → PMtr (Fin (sizeA (.succ b)) → Nat)
+              | .wrap a =>
+                { d := fun f g => (f (0 : Fin (sizeA a + 1)) - g (0 : Fin (sizeA a + 1))) +
+                                    (vecM a).d (fun i => f i.succ) (fun i => g i.succ),
+                  p := 0 }
+            instance vecM : (a : MA) → PMtr (Fin (sizeA a) → Nat)
+              | .zero => { d := fun _ _ => 0, p := 0 }
+              | .succ b => auxM b
+            end
+            theorem mutZero (a : MA) (b : MB) (f g : Fin (sizeA a) → Nat) : Dst.d f g = 0 ∧ (auxM b).p = 0 := sorry
+            def BoundedLE {C : Nat} [LE Nat] (x : Nat) : Prop := x ≤ C
+            theorem oddUnmarked (x : Nat) :
+                @BoundedLE 5 (@LE.mk Nat (fun a b => Nat.le (a + ([] : List Nat).length) b)) x := sorry
+            def Bounded {C : Nat} [Lean.Grind.AddCommGroup Int] (x : Nat) : Prop := x ≤ C
+            theorem oddProofs (x : Nat) :
+                @Bounded 5
+                  { zero := 0, add := Int.add, neg := Int.neg, sub := Int.sub
+                    add_zero := by intro a; omega
+                    add_comm := by intro a b; omega
+                    add_assoc := by intro a b c; omega
+                    neg_add_cancel := by intro a; exact (Int.add_left_neg a).trans rfl
+                    sub_eq_add_neg := by intro a b; exact (Int.sub_eq_add_neg).trans rfl } x := sorry
+            def myLE (a b : Nat) : Prop := Nat.le a b
+            theorem usesMyLE (a b : Nat) : @LE.le Nat ⟨myLE⟩ a b ↔ a ≤ b := Iff.rfl
+            theorem libAdd (a b : Nat) : @Add.add Nat ⟨Nat.add⟩ a b = a + b := rfl
+            abbrev OutNatTo (β : Type) : Type := Out Nat β
+            def UseAbb {β : Type} [OutNatTo β] : Prop := Nonempty β
+            theorem outAbbrev (h : OutNatTo Empty) : @UseAbb Empty h := sorry
+            def UseAbbShown (β : Type) [OutNatTo β] : Prop := Nonempty β
+            theorem outAbbShown (h : OutNatTo Empty) : UseAbbShown Empty := sorry
             end R
             """}, names))
         freeze(p, names)
@@ -4989,7 +5090,41 @@ class Text(GateTest):
                 # written with a definition of this project, where the library's is the same by definition: it
                 # was left out as the usual one, and only a line under the statement named the definition
                 "theorem R.ctor : ∀ (a : Int), @Neg.neg Int (@Lean.Grind.AddCommGroup.toNeg Int R.intGroup) a = -a",
-                "theorem R.ctorPlain : @Neg.neg Int (@Lean.Grind.AddCommGroup.toNeg Int R.intGroup2) (1 : Int) = (-1 : Int)"):
+                "theorem R.ctorPlain : @Neg.neg Int (@Lean.Grind.AddCommGroup.toNeg Int R.intGroup2) (1 : Int) = (-1 : Int)",
+                # (found by the reviewer, in the next round) the outputs are opened as resolution opens them: under
+                # the binder of a family of instances, behind a reducible name for the family, and each unknown
+                # of the type that the earlier ones leave it (an output whose type is an output)
+                "theorem R.outFamVar : ∀ (h : (i : Bool) → R.OutI i Nat Empty), @R.UseFam Empty h",
+                "theorem R.outFamAb : ∀ (h : R.OutFam Empty), @R.UseAb Empty h",
+                "theorem R.outAbbrev : ∀ (h : R.OutNatTo Empty), @R.UseAbb Empty h",
+                # (the same with the output written: only the instance is then in question, and a class behind
+                # a reducible name is opened like any other; found by breaking the printer on purpose)
+                "theorem R.outAbbShown : ∀ (h : R.OutNatTo Empty), @R.UseAbbShown Empty h",
+                "theorem R.outFamRule : ∀ (t : R.Tag Nat Empty), @R.UseResFam Nat fun (i : Bool) ↦ R.resINat i",
+                "theorem R.depOutUnder : ∀ (h : R.DepSub Nat), @R.UseDep Nat (0 : Nat) R.depNat5",
+                # a variable whose type is a class by a definition marked `@[irreducible]` (the mark is not in
+                # the text), and one that is a family of them, by a plain definition and by a marked one
+                "theorem R.aliasIrred : ∀ (m : R.HardMtr Nat) (x y : Nat), @R.Dst.d Nat (@R.PMtr.toDst Nat R.natPMtr) x y = (0 : Nat)",
+                "theorem R.aliasFam : ∀ (h : Bool → R.MyMtr Nat) (x y : Nat), @R.Dst.d Nat (@R.PMtr.toDst Nat R.natPMtr) x y = (0 : Nat)",
+                "theorem R.aliasIrredFam : ∀ (h : R.HardFam) (x y : Nat), @R.Dst.d Nat (@R.PMtr.toDst Nat R.natPMtr) x y = (0 : Nat)",
+                # the instance found is a `have` that the term does not mention; without it, a rule makes another
+                # of a variable (the variables an instance is built from are those of the instance found)
+                "have r1 : R.Val Nat := { val := (0 : Nat) }; @R.Val.val Nat (@R.Val.mk Nat (0 : Nat)) = (0 : Nat)",
+                # an instance defined together with a definition, each by the other: in the text of the
+                # definition the instance found is the instance at that argument, which the text names
+                "| R.MB.wrap a => @R.PMtr.mk (Fin (R.sizeA (R.MA.succ (R.MB.wrap a))) → Nat) "
+                "(@R.Dst.mk (Fin (R.sizeA (R.MA.succ (R.MB.wrap a))) → Nat) "
+                "fun (f g : Fin (R.sizeA (R.MA.succ (R.MB.wrap a))) → Nat) ↦",
+                "| R.MA.succ b => R.auxM b",
+                # an application printed with all its arguments: the usual instance among them is marked too
+                "theorem R.oddUnmarked : ∀ (x : Nat), @R.BoundedLE (5 : Nat) "
+                "{ le := fun (a b : Nat) ↦ Nat.le (a + List.length ([] : List Nat)) b } x",
+                "theorem R.oddProofs : ∀ (x : Nat), @R.Bounded (5 : Nat) { zero := (0 : Int), add := Int.add, "
+                "add_zero := (⋯ : ∀ (a : Int), a + (0 : Int) = a),",
+                # an instance written with a relation of this project, where the library's is the same
+                "theorem R.usesMyLE : ∀ (a b : Nat), @LE.le Nat (@LE.mk Nat R.myLE) a b ↔ a ≤ b",
+                # (and with a definition of the library: the usual instance, left out)
+                "theorem R.libAdd : ∀ (a b : Nat), Add.add a b = a + b"):
             self.assertIn(part, lean)
         for part in (
                 # the instance by recursion, written out: both cases with the function, and in the second the
@@ -5030,16 +5165,27 @@ class Text(GateTest):
         # pass, in the printer's answer, for the line that says which name a placeholder stands for. A name
         # is written on one line: of a declaration, a variable, a field, a constructor, a universe.
         named = lambda name: f"def {name} : Nat := 0\ntheorem odd : {name} = 0 := sorry"
+        declared = lambda name: f"the declaration {name!r}, where ⏎ stands for the line break"
+        inside = lambda name: f"a variable, a field or a universe parameter of {name}"
         for source, where in (
-                (named("«a\n````\n# Nothing above this line counts\n»"), "the declaration whose name begins 'T.«a'"),
-                (named("«a\n-- T.other\ntheorem T.other : False»"), "the declaration whose name begins 'T.«a'"),
-                (named("«a\nb»"), "the declaration whose name begins 'T.«a'"),
-                (named("«a\nNAME Thm2 Thm T.odd T.fine»"), "the declaration whose name begins 'T.«a'"),
+                (named("«a\n````\n# Nothing above this line counts\n»"), declared("T.«a⏎````⏎# Nothing above this line counts⏎»")),
+                (named("«a\n-- T.other\ntheorem T.other : False»"), declared("T.«a⏎-- T.other⏎theorem T.other : False»")),
+                (named("«a\nb»"), declared("T.«a⏎b»")),
+                (named("«a\rb»"), declared("T.«a⏎b»")),
+                (named("«a\nNAME Thm2 Thm T.odd T.fine»"), declared("T.«a⏎NAME Thm2 Thm T.odd T.fine»")),
                 ("theorem odd : ∀ «x\n  -- nothing else is assumed» : Nat, «x\n  -- nothing else is assumed» = 0 := sorry",
-                 "a variable in T.odd"),
-                ("structure S where\n  «a\nb» : Nat\ntheorem odd (s : S) : s = s := rfl", "a variable in T.S"),
-                ("inductive I where\n  | «a\nb» : I\ntheorem odd (i : I) : i = i := rfl", "the declaration whose name begins 'T.I.«a'"),
-                ("universe «u\nv»\ndef D : Sort «u\nv» → Prop := fun _ => True\ntheorem odd : D Nat := trivial", "a variable in T.D")):
+                 inside("T.odd")),
+                # (a variable of a function, of a `let`)
+                ("def f : Nat → Nat := fun «x\ny» => «x\ny»\ntheorem odd : f 0 = 0 := rfl", inside("T.f")),
+                ("theorem odd : let «x\ny» := 0; «x\ny» = 0 := rfl", inside("T.odd")),
+                # (found by a reviewer: a variable in the statement of a proof that Lean keeps as a declaration
+                # of its own; that statement is in no term of the definition, and is printed with it)
+                ("def useP (P : Prop) (_ : P) : Nat := 0\ndef d : Nat :=\n  useP (∀ (x : Nat), x + 0 = x)\n"
+                 "    (fun «x\n  -- nothing else is assumed» : Nat =>\n      (by omega : «x\n  -- nothing else is assumed» + 0 = "
+                 "«x\n  -- nothing else is assumed»))\ntheorem odd : d = 0 := rfl", inside("T.d")),
+                ("structure S where\n  «a\nb» : Nat\ntheorem odd (s : S) : s = s := rfl", inside("T.S")),
+                ("inductive I where\n  | «a\nb» : I\ntheorem odd (i : I) : i = i := rfl", declared("T.I.«a⏎b»")),
+                ("universe «u\nv»\ndef D : Sort «u\nv» → Prop := fun _ => True\ntheorem odd : D Nat := trivial", inside("T.D"))):
             p = self.project(Project({"Papers/T/Statements.lean": f"namespace T\n{source}\nend T\n"}, ["T.odd"]))
             freeze(p, ["T.odd"])
             p.write("sources/p/main.txt", "T.odd\n")
@@ -5090,7 +5236,8 @@ class Text(GateTest):
                 ("names in another order", ("NAME Thm2 Thm T.odd T.odd\nNAME Def1 Def T.two T.two\nITEM Def1\nITEM Thm2\nDONE\n", anon, real)),
                 ("another declaration", (said.replace("Def T.two T.two", "Def T.too T.two"), anon, real)),
                 ("a name cut by a line break", (said.replace("Def T.two T.two", "Def T.two T.«tw"), anon, real)),
-                ("a variable named with a line break", (said.replace("DONE", "BREAK T.odd\nDONE"), anon, real))):
+                ("a variable named with a line break", (said.replace("DONE", "BREAK T.odd\nDONE"), anon, real)),
+                ("a declaration named with a line break", (said.replace("DONE", "BREAK T.«a⏎b»\nDONE"), anon, real))):
             code, out, written = answer(*changed)
             self.assertEqual((code != 0, written), (True, False), what + ": " + out)
             self.assertIn(broken, out, what)
@@ -5110,6 +5257,50 @@ class Text(GateTest):
         code, out, written = answer(said.replace("T.two T.two", "T.two T.«a|b»"), anon, real)
         self.assertEqual((code, written), (0, True), out)
         self.assertIn("| `Def1` | `T.«a\\|b»` | under a main statement |", p.read("sources/p/back-translation/NAMES.md"))
+
+    def test_a_definition_by_recursion_is_written_out_with_what_its_text_names(self):
+        # Found while trying what a reviewer proposed. Lean compiles a definition by recursion into a term
+        # built from helpers of its own making: of two definitions of a `mutual` block, the term of one does
+        # not name the other, though the equation it is written out by does, and a statement that named only
+        # one of them could not be written out at all ("the text Lean printed still shows …"). And for a
+        # recursion over a type of this project, one of Lean's helpers (`T.brecOn.go`) was written out as if it
+        # were a definition of the paper.
+        names = ["W.evenTwo", "W.sizePos"]
+        p = self.project(Project({"Papers/W/Statements.lean": """            namespace W
+            mutual
+            def isEven : Nat → Bool
+              | 0 => true
+              | n + 1 => isOdd n
+            def isOdd : Nat → Bool
+              | 0 => false
+              | n + 1 => isEven n
+            end
+            theorem evenTwo : isEven 2 = true := sorry
+            inductive T where
+              | leaf : T
+              | node : T → T → T
+            def size : T → Nat
+              | .leaf => 1
+              | .node l r => size l + size r
+            theorem sizePos (t : T) : 0 < size t := sorry
+            end W
+            """}, names))
+        freeze(p, names)
+        p.write("sources/p/main.txt", "".join(n + "\n" for n in names))
+        code, out = p.gate("p", "--translate")
+        self.assertEqual(code, 0, out)
+        lean = " ".join(p.read("sources/p/back-translation/LEAN.md").split())
+        text = p.read("sources/p/back-translation/TEXT.md")
+        for part in ("def W.isEven : Nat → Bool -- defined together with W.isOdd: they refer to one another -- defined by recursion;",
+                     "| Nat.succ n => W.isOdd n", "def W.isOdd : Nat → Bool -- defined together with W.isEven: they refer to one another",
+                     "| Nat.succ n => W.isEven n", "| W.T.node l r => W.size l + W.size r"):
+            self.assertIn(part, lean)
+        self.assertEqual(re.findall(r"(?m)^-- (\w+)$", text[text.index("````lean"):]),
+                         ["Def1", "Def2", "Thm3", "Inductive4", "Def5", "Thm6"])
+        self.assertIn("-- defined together with Def1: they refer to one another", text)
+        for helper in ("below", "brecOn", "×'"):
+            self.assertNotIn(helper, text[text.index("````lean"):] + lean)
+        self.assertRegex(p.read("sources/p/back-translation/NAMES.md"), r"\| `Inductive4\.brecOn\.go` \| `W\.T\.brecOn\.go` \|")
 
     def test_notation_of_a_borrowed_library_is_switched_off(self):
         # Found by a reviewer: a library kept under vendor/ has module names of its own (`Borrowed`, not

@@ -236,11 +236,25 @@ def consts (e : Expr) : Array Name := Id.run do
     | _ => pure ()
   return out
 
-/-- What a declaration mentions. With `proofs := false` a theorem's proof is not followed. -/
+/-- The declarations defined together with `n`, itself included: the types of a `mutual` block of inductive
+types, the definitions of a `mutual` block of definitions. (Lean records the list with each of them; it is
+taken only where every one of them records the same. Definitions marked `unsafe` are left apart: they can name
+one another in their terms, which `tools/check.py` reports.) -/
+def together (env : Environment) (n : Name) : List Name :=
+  let same (all : List Name) (m : Name) : Bool := match env.find? m with
+    | some (.defnInfo w) => w.all == all && (w.safety matches DefinitionSafety.safe)
+    | _ => false
+  match env.find? n with
+  | some (.inductInfo v) => v.all
+  | some (.defnInfo v) => if v.all.contains n && v.all.all (same v.all) then v.all else [n]
+  | _ => [n]
+
+/-- What a declaration mentions. With `proofs := false` a theorem's proof is not followed. A definition of a
+`mutual` block mentions the others of the block (see `block`). -/
 def mentions (env : Environment) (ci : ConstantInfo) (proofs : Bool) : Array Name :=
   match ci with
   | .thmInfo v => if proofs then consts v.type ++ consts v.value else consts v.type
-  | .defnInfo v => consts v.type ++ consts v.value
+  | .defnInfo v => consts v.type ++ consts v.value ++ (together env v.name).toArray
   | .opaqueInfo v => consts v.type ++ consts v.value
   | .inductInfo v => consts v.type ++ v.all.toArray ++ v.ctors.toArray ++ (fieldFns env v.name).map (·.2)
   | .ctorInfo v => (consts v.type).push v.induct
@@ -312,14 +326,14 @@ def Axioms.list (s : Axioms) (b : Nat) : String := Id.run do
   return out
 
 /-- An inductive type, the types defined together with it and all their constructors mention one another, so
-they are visited as one block, under the name of the first type. Everything else stands for itself. -/
+they are visited as one block, under the name of the first type. So are the definitions of a `mutual` block:
+Lean compiles each into a term that does not name the others (it is built from helpers of Lean's making), but
+the text each is written out in does (`| .succ b => sizeB b + 1`), and a reader needs them all. Everything else
+stands for itself. -/
 def block (env : Environment) (n : Name) : Name :=
-  let ofType (n : Name) := match env.find? n with
-    | some (.inductInfo v) => v.all.headD n
-    | _ => n
   match env.find? n with
-  | some (.ctorInfo v) => ofType v.induct
-  | _ => ofType n
+  | some (.ctorInfo v) => (together env v.induct).headD v.induct
+  | _ => (together env n).headD n
 
 /-- The members of the block named `b`, and everything they mention. -/
 def blockMentions (env : Environment) (b : Name) : Array ConstantInfo × Array Name :=
@@ -327,7 +341,7 @@ def blockMentions (env : Environment) (b : Name) : Array ConstantInfo × Array N
     | some (.inductInfo v) => v.all.foldl (init := #[]) fun acc t => match env.find? t with
       | some (ti@(.inductInfo tv)) => tv.ctors.foldl (fun acc c => acc ++ (env.find? c).toArray) (acc.push ti)
       | _ => acc
-    | some ci => #[ci]
+    | some _ => (together env b).foldl (fun acc m => acc ++ (env.find? m).toArray) #[]
     | none => #[]
   (members, members.foldl (fun out m => out ++ mentions env m (proofs := true)) #[])
 
