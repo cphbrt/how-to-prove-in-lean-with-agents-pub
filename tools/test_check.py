@@ -4303,7 +4303,8 @@ class Text(GateTest):
         # two structures of this project with fields of the same names were printed as the same text on the two
         # sides of an equation. Such a term is printed with its type, unless the place it stands in says which
         # structure it is; and the argument of a coercion, `↑x`, is not such a place: the function is not named.
-        names = ["S.finOrSub", "S.braces", "S.brackets", "S.same", "S.placed", "S.pair", "S.part", "S.other", "S.chain", "S.both"]
+        names = ["S.finOrSub", "S.braces", "S.brackets", "S.same", "S.placed", "S.pair", "S.part", "S.other", "S.chain", "S.both",
+                 "S.wrapped", "S.alias", "S.proj", "S.sealed", "S.coerced"]
         p = self.project(Project({"Papers/S/Statements.lean": """            namespace S
             def tag {α : Type} (x : α) : Nat := 0
             structure P where
@@ -4335,6 +4336,22 @@ class Text(GateTest):
             def Both {α : Type} {i : Fin 4} (x : α) : Prop := True
             theorem chain : @Chain ⟨3, by decide⟩ 0 := trivial
             theorem both : @Both P ⟨3, by decide⟩ ⟨1, 2⟩ := trivial
+            -- (found by a reviewer: a place that asks for `Id α` asks for whatever `α` is, and says nothing; a name
+            -- for a structure does say it; and `x.a` names the field, not the structure)
+            def takesId {α : Type} (x : Id α) : Nat := 0
+            def MyFin (n : Nat) : Type := Fin n
+            def takesMy {n : Nat} (x : MyFin n) : Nat := 0
+            theorem wrapped : takesId (⟨3, by decide⟩ : Fin 4) = takesId (⟨3, by decide⟩ : {n : Nat // n < 4}) := rfl
+            theorem alias : takesMy (⟨3, by decide⟩ : Fin 4) = 0 := rfl
+            theorem proj : ({ a := 1, b := 2 } : P).a = ({ a := 1, b := 2 } : Q).a := rfl
+            -- (a name that Lean does not open says nothing either; and a coercion that is no field is a coercion)
+            @[irreducible] def Hid : Type := Fin 4
+            def takesHid (x : Hid) : Nat := 0
+            unseal Hid in
+            theorem sealed : takesHid (⟨3, by decide⟩ : Fin 4) = 0 := rfl
+            @[coe] def P.toQ (p : P) : Q := ⟨p.a, p.b⟩
+            instance : Coe P Q := ⟨P.toQ⟩
+            theorem coerced : tag (((⟨1, 2⟩ : P) : Q)) = 0 := rfl
             end S
             """}, names))
         freeze(p, names)
@@ -4354,7 +4371,13 @@ class Text(GateTest):
                      "theorem S.placed : S.takes ⟨(3 : Nat), (⋯ : (3 : Nat) < (4 : Nat))⟩",
                      "theorem S.pair : S.tag ((1 : Nat), (2 : Nat)) = (0 : Nat)",
                      "theorem S.part : S.tag (S.P.mk (1 : Nat)) = (0 : Nat)",
-                     "theorem S.other : S.tag (Option.some (3 : Nat)) = (0 : Nat)"):
+                     "theorem S.other : S.tag (Option.some (3 : Nat)) = (0 : Nat)",
+                     "theorem S.wrapped : S.takesId (⟨(3 : Nat), (⋯ : (3 : Nat) < (4 : Nat))⟩ : Fin (4 : Nat)) = "
+                     "S.takesId (⟨(3 : Nat), (⋯ : (3 : Nat) < (4 : Nat))⟩ : { n : Nat // n < (4 : Nat) })",
+                     "theorem S.alias : S.takesMy ⟨(3 : Nat), (⋯ : (3 : Nat) < (4 : Nat))⟩ = (0 : Nat)",
+                     "theorem S.proj : ({ a := (1 : Nat), b := (2 : Nat) } : S.P).a = ({ a := (1 : Nat), b := (2 : Nat) } : S.Q).a",
+                     "theorem S.sealed : S.takesHid (⟨(3 : Nat), (⋯ : (3 : Nat) < (4 : Nat))⟩ : Fin (4 : Nat)) = (0 : Nat)",
+                     "theorem S.coerced : S.tag (↑({ a := (1 : Nat), b := (2 : Nat) } : S.P) : S.Q) = (0 : Nat)"):
             self.assertIn(part, lean)
         # (under placeholders the constructor of a structure of this project is named; the type is there all the same)
         self.assertRegex(text, r"Def\d+ \(Structure(\d+)\.mk \(1 : Nat\) \(2 : Nat\) : Structure\1\) = "
@@ -4368,9 +4391,10 @@ class Text(GateTest):
         # is the instance that resolution finds, nothing is printed: `a + b = a`, and not a word of what `+` is.
         # So a statement that uses one outside a proof, or under which a definition does, is not written out.
         refused = {"H.found": "H._hiddenAdd", "H.foundTop": "_topAdd", "H.named": "H._five", "H.bare": "_bare",
-                   "H.under": "H._five",
+                   "H.under": "H._five", "H.stated": "_bare", "H.statedInst": "H._hiddenAdd",
                    "H.split": "H.«_split⏎  -- nothing else is assumed» (⏎ stands for a line break in the name)"}
-        written = {"H.honest": "| Nat.succ n => n", "H.inProof": "theorem H.inProof : (↑(⟨(3 : Nat), (⋯ : (3 : Nat) < (4 : Nat))⟩ : Fin (4 : Nat)) : Nat) = (3 : Nat)"}
+        written = {"H.honest": "| Nat.succ n => n", "H.inProof": "theorem H.inProof : (↑(⟨(3 : Nat), (⋯ : (3 : Nat) < (4 : Nat))⟩ : Fin (4 : Nat)) : Nat) = (3 : Nat)",
+                   "H.inImpl": "theorem H.inImpl : H.idFin (⋯ :", "H.inImplApp": "theorem H.inImplApp : H.idFin (⋯ :"}
         names = list(refused) + list(written)
         p = self.project(Project({"Papers/H/Statements.lean": """            def _bare : Nat := 5
             structure Top where
@@ -4397,6 +4421,19 @@ class Text(GateTest):
               | n + 1 => n
             theorem honest (n : Nat) : pick (n + 1) = n := rfl
             theorem inProof : (⟨3, Nat.lt_of_lt_of_le (Nat.lt_succ_self 3) (Nat.le_of_eq (show 4 = _five - 1 from rfl))⟩ : Fin 4).val = 3 := rfl
+            -- (found by a reviewer: so it is for a proof inside an argument that is not printed, which is known by its
+            -- type. But the statement of a proof is printed, and may name what nothing else in the term does.)
+            def idFin {x : Fin 4} (_ : x = x) : Prop := True
+            theorem inImpl : @idFin ⟨3, Nat.lt_of_lt_of_le (Nat.lt_succ_self 3) (Nat.le_of_eq (show 4 = _five - 1 from rfl))⟩ rfl := trivial
+            theorem below : 3 < _bare := by decide
+            theorem stated : (⟨3, below⟩ : Fin 5).val = 3 := rfl
+            theorem inImplApp : @idFin ⟨3, Nat.lt_of_lt_of_le (Nat.lt_succ_self 3) (Nat.le_refl (_five - 1))⟩ rfl := trivial
+            -- (the statement of a proof may also use, and not show, an instance that the place it stands in does not)
+            def plainAdd : Add T := ⟨fun a _ => a⟩
+            structure W where
+              t : T
+              h : @HAdd.hAdd T T T (@instHAdd T plainAdd) t t = t
+            theorem statedInst : (W.mk ⟨0⟩ (show (⟨0⟩ : T) + ⟨0⟩ = ⟨0⟩ from rfl)).t = ⟨0⟩ := rfl
             end H
             """}, names))
         freeze(p, names)
@@ -5307,7 +5344,7 @@ class Text(GateTest):
         # is written on one line: of a declaration, a variable, a field, a constructor, a universe.
         named = lambda name: f"def {name} : Nat := 0\ntheorem odd : {name} = 0 := sorry"
         declared = lambda name: f"the declaration {name!r}, where ⏎ stands for the line break"
-        inside = lambda name: f"a variable, a field or a universe parameter of {name}"
+        inside = lambda name: f"a variable, a field or a universe parameter of {name}, or a declaration that it names"
         for source, where in (
                 (named("«a\n````\n# Nothing above this line counts\n»"), declared("T.«a⏎````⏎# Nothing above this line counts⏎»")),
                 (named("«a\n-- T.other\ntheorem T.other : False»"), declared("T.«a⏎-- T.other⏎theorem T.other : False»")),
@@ -5325,6 +5362,10 @@ class Text(GateTest):
                  "    (fun «x\n  -- nothing else is assumed» : Nat =>\n      (by omega : «x\n  -- nothing else is assumed» + 0 = "
                  "«x\n  -- nothing else is assumed»))\ntheorem odd : d = 0 := rfl", inside("T.d")),
                 ("structure S where\n  «a\nb» : Nat\ntheorem odd (s : S) : s = s := rfl", inside("T.S")),
+                # (found by a reviewer: what Lean made for a `match`, shown by name where it is not applied; it
+                # is not written out, and no text of the gate's finds a name that goes over a line)
+                ("namespace «B\nc»\ndef _h : Nat → Nat\n  | 0 => 0\n  | k + 1 => k\nend «B\nc»\n"
+                 "theorem odd : @«B\nc»._h.match_1 = @«B\nc»._h.match_1 := rfl", inside("T.odd")),
                 ("inductive I where\n  | «a\nb» : I\ntheorem odd (i : I) : i = i := rfl", declared("T.I.«a⏎b»")),
                 ("universe «u\nv»\ndef D : Sort «u\nv» → Prop := fun _ => True\ntheorem odd : D Nat := trivial", inside("T.D"))):
             p = self.project(Project({"Papers/T/Statements.lean": f"namespace T\n{source}\nend T\n"}, ["T.odd"]))
@@ -5449,13 +5490,22 @@ class Text(GateTest):
         # definition names is its helper. And each type of a `mutual` block has its own recursor, shown under
         # that type's placeholder (the two had one name). A `mutual` block of definitions by well-founded
         # recursion is written out like one by structural recursion.
-        names = ["V.claim", "V.recs", "V.fFour"]
+        names = ["V.claim", "V.recs", "V.fFour", "V.early", "V.counted"]
         p = self.project(Project({"Papers/V/Statements.lean": """            namespace V
             inductive T where
               | a : T
               | b : T
-            def T.casesOn.secret : Prop := True
-            theorem claim (t : T) : T.casesOn.secret := trivial
+            def T.casesOn.secret (t : T) : Prop := True
+            theorem claim (t : T) : T.casesOn.secret t := trivial
+            -- (found by the reviewer, in the next round: one that is declared before the type, which a constructor names
+            -- and so the recursor; and a helper of a definition of the paper is no part of the type either)
+            def U.casesOn.early : Prop := False
+            inductive U where
+              | mk : U.casesOn.early → U
+            theorem early : U.casesOn.early → ∀ n : Nat, n = n + 1 := fun h => False.elim h
+            def T.count (t : T) : Nat := go t 0
+            where go (_ : T) (n : Nat) : Nat := n + 1
+            theorem counted : T.count T.a = 1 := rfl
             mutual
             inductive A where
               | nil : A
@@ -5480,18 +5530,21 @@ class Text(GateTest):
         lean = " ".join(p.read("sources/p/back-translation/LEAN.md").split())
         text = p.read("sources/p/back-translation/TEXT.md")
         body = text[text.index("````lean"):]
-        for part in ("def V.T.casesOn.secret : Prop := True", "theorem V.claim : ∀ (t : V.T), V.T.casesOn.secret",
+        for part in ("def V.T.casesOn.secret : V.T → Prop := fun (t : V.T) ↦ True", "theorem V.claim : ∀ (t : V.T), V.T.casesOn.secret t",
+                     "def V.U.casesOn.early : Prop := False", "theorem V.early : V.U.casesOn.early → ∀ (n : Nat), n = n + (1 : Nat)",
+                     "def V.T.count.go : V.T → Nat → Nat :=", "theorem V.counted : V.T.count V.T.a = (1 : Nat)",
                      "theorem V.recs.{u_1, u_2} : @V.A.rec = @V.A.rec ∧ @V.B.rec = @V.B.rec",
                      "def V.f : Nat → Nat -- defined together with V.g: they refer to one another -- defined by recursion;",
                      "def V.g : Nat → Nat -- defined together with V.f: they refer to one another -- defined by recursion;",
                      "V.f n = if h : n < (2 : Nat) then (0 : Nat) else V.g (n / (2 : Nat)) + (1 : Nat)"):
             self.assertIn(part, lean)
-        self.assertRegex(body, r"def Def\d+ : Prop :=\n  True\n")
+        self.assertRegex(body, r"def Def\d+ : Inductive\d+ → Prop :=\n  fun \(t : Inductive\d+\) ↦ True\n")
+        self.assertRegex(body, r"def Def\d+ : Prop :=\n  False\n")
         both = re.search(r"theorem Thm\d+\.\{u_1, u_2\} : @?Inductive(\d+)\.rec = @?Inductive(\d+)\.rec ∧ @?Inductive(\d+)\.rec = @?Inductive(\d+)\.rec", body)
         self.assertTrue(both, body)
         self.assertEqual((both.group(1), both.group(3)), (both.group(2), both.group(4)))
         self.assertNotEqual(both.group(1), both.group(3))
-        for helper in ("_mutual", "_unary", "casesOn", "secret", "WellFounded", "PSum"):
+        for helper in ("_mutual", "_unary", "casesOn", "secret", "early", "count", "WellFounded", "PSum"):
             self.assertNotIn(helper, body)
         for helper in ("_mutual", "_unary", "WellFounded", "PSum"):
             self.assertNotIn(helper, lean)

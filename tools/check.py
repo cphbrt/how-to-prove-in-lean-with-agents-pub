@@ -947,7 +947,7 @@ def written_out(F, names):
         where = (f"the declaration whose name begins {cut[0]!r}" if cut else
                  "a declaration or a variable" if not inside else
                  f"the declaration {inside[0]!r}, where ⏎ stands for the line break" if "⏎" in inside[0] else
-                 f"a variable, a field or a universe parameter of {inside[0]}")
+                 f"a variable, a field or a universe parameter of {inside[0]}, or a declaration that it names")
         sys.exit("Could not write out the statements: a name in the Lean source holds a line break "
                  f"({where}). A name is written on one line: with a line break in it, the text Lean prints could show "
                  "a line that is not there, to the translator and on the mathematician's page. Nothing was written. "

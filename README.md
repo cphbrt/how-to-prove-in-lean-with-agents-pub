@@ -149,6 +149,12 @@ you the session has stopped.
   What stays on trust: that the agent gave the translator that text and nothing else, and saved the answer
   without changing it. The agent's instructions require both, and the pieces are on file for anyone to compare
   (`sources/<id>/back-translation/`).
+  What the page is built for: the ways an ordinary formalization changes a statement without anyone meaning
+  it to, such as an instance other than the usual one, an argument Lean leaves out, a definition under a
+  suggestive name. It is not built to withstand a formalizer that sets out to mislead it: Lean's printer is
+  made for reading, and Lean written in some unusual way can still print as something other than it is. That
+  is why the exact Lean text is folded under every entry, and why, before you announce the paper as formally
+  verified, it is worth having someone who reads Lean look at the main statements once.
 - **Pages for you.** When it is done, the top level of the repository has plain-language pages: the main
   statements translated back, what was found in your paper, how to read the Lean statements without knowing
   Lean, how to check everything on your own computer, which results were proved by a different route, and

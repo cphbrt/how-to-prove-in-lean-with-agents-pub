@@ -304,6 +304,10 @@ come out differently (a renamed bound variable is enough), it asks for `--transl
 What the gate cannot check: that the translator saw only `TEXT.md`, and that `OUTPUT.md` is its answer
 unchanged. Those two rest on you; a file copied by a command is how you keep the second.
 
+What the text is made for: to show what an ordinary formalization hides without anyone meaning it to. It is no
+defence against Lean written to print as something it is not. Do not state anything in an unusual way to make
+its text plainer; if a statement had to be written unusually, say so in the handover.
+
 ## The pages the mathematician reads
 
 When the paper is done the repository is handed to a mathematician who does not read Lean. In the first round,

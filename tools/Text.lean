@@ -500,8 +500,8 @@ def printedWithType (f : Expr) : MetaM Bool := do
   let .const c _ := f | return false
   return c == ``OfNat.ofNat || (← getCoeFnInfo? c).isSome
 
-/-- Whether the reader knows, from where a term stands, what its type is made with: `Fin ?n` says so, a gap
-`?α` does not. -/
+/-- Whether the reader knows, from where a term stands, which structure its type is: `Fin ?n` says so, a gap
+`?α` does not, and neither does a name for whatever stands there (`Id ?α` is `?α`). -/
 def Known.head (known : Known) : MetaM Bool := do
   match known with
   | .all => return true
@@ -509,7 +509,8 @@ def Known.head (known : Known) : MetaM Bool := do
   | .upTo r =>
     try
       let (_, _, type) ← openAbstractMVarsResult r
-      return !(← instantiateMVars type).getAppFn.isMVar
+      let .const c _ := (← whnf (← instantiateMVars type)).getAppFn | return false
+      return isStructure (← getEnv) c
     catch _ => return false
 
 /-- Whether `f` applied to `n` arguments is a structure made from its fields, which Lean prints without the
@@ -525,6 +526,13 @@ def headless (env : Environment) (f : Expr) (n : Nat) : Bool :=
         (PrettyPrinter.Delaborator.appUnexpanderAttribute.getValues env c).isEmpty
     | _ => false
   | _ => false
+
+/-- The argument of `f` that is printed with nothing to say what `f` is, if `f` is the projection of a
+structure: `x.a` names the field and not the structure. (Of a class that argument is an instance argument, and
+the field is printed by its name.) -/
+def receiver? (f : Expr) : MetaM (Option Nat) := do
+  let .const c _ := f | return none
+  return ((← getEnv).getProjectionFnInfo? c).map (·.numParams)
 
 /-- Whether `f` is printed as a coercion, `↑x`: without its name. -/
 def isCoercion (f : Expr) : MetaM Bool := do
@@ -577,12 +585,16 @@ def derived? (env : Environment) (n : Name) : Option (Name × String) :=
         | .str p s => some (p, s)
         | _ => none
       else match n with
-        -- (what Lean defines such a recursor from, `T.brecOn.go`: the recursor's own definition names it. Any
-        -- other declaration under the recursor's name, `T.casesOn.mine`, is written out like any other.)
+        -- (what Lean defines such a recursor from, `T.brecOn.go`: the recursor's own definition names it, and
+        -- it names the type. Any other declaration under the recursor's name, `T.casesOn.mine`, is written out
+        -- like any other: one declared after the type is not in the recursor, and one declared before it, which
+        -- a constructor may name and so the recursor, does not name the type.)
         | .str (.str p s) t =>
-          let made := isAuxRecursor env (.str p s) && match env.find? (.str p s) with
-            | some (.defnInfo v) => (v.value.find? fun e => e.isConstOf n).isSome
-            | _ => false
+          let names (ci : ConstantInfo) (c : Name) : Bool :=
+            (ci.type.find? fun e => e.isConstOf c).isSome || (ci.value?.any fun v => (v.find? fun e => e.isConstOf c).isSome)
+          let made := isAuxRecursor env (.str p s) && match env.find? (.str p s), env.find? n with
+            | some (.defnInfo v), some (.defnInfo w) => (v.value.find? fun e => e.isConstOf n).isSome && names (.defnInfo w) p
+            | _, _ => false
           if made then some (p, s ++ "." ++ t) else none
         | _ => none
 
@@ -830,8 +842,10 @@ partial def mark (known : Known) (e : Expr) (told : Bool := false) : M Expr := d
     let f := e.getAppFn
     let args := e.getAppArgs
     let s ← (try shape f args catch _ => pure {})
-    -- (a coercion is printed as `↑x`, without its name: what it asks of `x` is then not in the text)
+    -- (a coercion is printed as `↑x`, without its name: what it asks of `x` is then not in the text; and so
+    -- it is for the structure in `x.a`)
     let coercion ← isCoercion f
+    let receiver ← receiver? f
     let n := s.kinds.size
     let explicit (i : Nat) : Bool := s.kinds[i]? == some .default
     -- What the reader knows of the implicit arguments to begin with: those in the type of the whole, where
@@ -877,7 +891,7 @@ partial def mark (known : Known) (e : Expr) (told : Bool := false) : M Expr := d
         out := out.push (← if odd then mark .nothing args[i] true else pure args[i])
       | some .default =>
         let rest := s.determined shows base (skip := some i)
-        out := out.push (← mark (← if coercion then pure .nothing else s.argType f args rest i) args[i] odd)
+        out := out.push (← mark (← if coercion || receiver == some i then pure .nothing else s.argType f args rest i) args[i] odd)
       | none => out := out.push (← mark .nothing args[i])
     let e := mkAppN (← mark .nothing f) out
     if odd then return explicitly e
@@ -915,33 +929,50 @@ def lineBreak : Name → Bool
   | .num p _ => lineBreak p
   | .anonymous => false
 
-/-- `e`, a term as it is marked, without its proofs: each stands in it as `id statement proof` (`mark`), and
-only the statement is printed. -/
-partial def proofless (e : Expr) : Expr :=
-  e.replace fun e =>
-    if e.isAppOfArity ``id 2 && e.getAppFn.constLevels! == [Level.zero] then
-      some (mkApp e.appFn!.appFn! (proofless e.appFn!.appArg!))
-    else none
+/-- The constants that `e`, a term as it is marked, names outside its proofs. A proof that is printed stands in
+it as `id statement proof` (`mark`), and its statement is printed; a proof inside an argument that is not
+printed is not marked, and is known by its type. -/
+partial def outside (e : Expr) : StateRefT (Array Name) MetaM Unit := do
+  if e.isAppOfArity ``id 2 && e.getAppFn.constLevels! == [Level.zero] then return ← outside e.appFn!.appArg!
+  if ← (try isProof e catch _ => pure false) then return
+  match e with
+  | .const c _ => modify fun seen => if seen.contains c then seen else seen.push c
+  | .mdata _ b | .proj _ _ b => outside b
+  | .forallE n t b bi | .lam n t b bi =>
+    outside t
+    withLocalDecl n bi t fun x => outside (b.instantiate1 x)
+  | .letE n t v b _ =>
+    outside t
+    outside v
+    withLetDecl n t v fun x => outside (b.instantiate1 x)
+  | .app .. =>
+    outside e.getAppFn
+    e.getAppArgs.forM outside
+  | _ => pure ()
 
 /-- What is done to every term before it is printed, in both texts (see the head of this file). Each is a
 type, or a value under its printed type. A variable in it whose name has a line break is reported: in the term
 as it is marked, where the statement of every proof stands, also of one that Lean keeps as a declaration apart
-(`d._proof_1`) and that is in no term before. So is a definition of this project that the term uses outside
-its proofs and that is not written out (`unwritten`): in the whole term, printed or not. -/
+(`d._proof_1`) and that is in no term before; and a declaration named so that the term names (what Lean made
+for a `match` and shows by name where it is not applied). So is a definition of this project that the term uses
+outside its proofs and that is not written out (`unwritten`): in the whole term, printed or not. -/
 def prepare (e : Expr) (type? : Option Expr := none) : M Expr := do
   let marked ← withLCtx {} {} do
     mark (← match type? with | some type => Known.of type | none => pure .all) e
   let ctx ← read
   let odd := marked.find? fun
-    | .lam n .. | .forallE n .. | .letE n .. => lineBreak n
+    | .lam n .. | .forallE n .. | .letE n .. | .const n .. => lineBreak n
     | _ => false
   if odd.isSome then
     ctx.broken.modify fun known => if known.contains ctx.current then known else known.push ctx.current
   let env ← getEnv
-  let lost := (proofless (plain marked)).getUsedConstants.filter (unwritten ctx env)
-  unless lost.isEmpty do
+  let shown := plain marked
+  -- (first in the whole term, which costs nothing; only if that finds one, with the proofs told apart)
+  if shown.getUsedConstants.any (unwritten ctx env) then
+    let (_, named) ← withLCtx {} {} do (outside shown).run #[]
+    let lost := named.filter (unwritten ctx env)
     ctx.lost.modify fun known => lost.foldl (fun known c => if known.contains c then known else known.push c) known
-  return plain marked
+  return shown
 
 /-- The declarations of this project that `e` mentions, each with the universe levels it is used at, added
 to `init`. -/
