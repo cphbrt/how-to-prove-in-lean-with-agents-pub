@@ -215,7 +215,11 @@ or to a definition under it in between makes the gate ask for it again.
 > you may read Mathlib's source under `.lake/packages/mathlib/`; open no other file. Answer with one section
 > for each declaration, in the order given, every one of them, each under a heading line that is `## ` followed
 > by its placeholder and nothing else (`## Def1`); use no other heading that begins with a placeholder. Write
-> mathematics between `$` signs, displayed formulas between `$$` and `$$`, and use no HTML. Put a space after
+> mathematics between `$` signs and use no HTML. A displayed formula begins with `$$` at the very start of a
+> line and ends with `$$` at the end of that line or of a later one, with no other `$`, no backtick and no
+> empty line inside it; the words before and after it go on the lines above and below. In formulas use only
+> the usual commands of LaTeX mathematics: define no commands (`\newcommand`, `\def`), set no colours, and
+> space nothing by a length (`\hspace`, `\kern`, `\\[2pt]`). Put a space after
 > every `<`, in formulas and in code too (`$a < b$`, never `$a<b$`): the program that takes your answer
 > refuses a `<` with a letter straight after it, because it could be the start of HTML. If you quote Lean, use
 > a block that begins and ends with a line of three backticks at the very start of the line. Write your answer
@@ -232,15 +236,18 @@ or to a definition under it in between makes the gate ask for it again.
    Do not correct it, shorten it or put names back in it, and do not type it out again. The
    gate looks for the section of every declaration; if one is missing, the headings have another form, or the
    answer holds something that could hide part of the page (a `<` with a letter straight after it, a code
-   block or a displayed formula that is not closed, a code fence in a list or after spaces), ask the
-   translator again for the whole answer in the form the gate names. Never write, complete or repair a section yourself. If the
+   block that is not closed, a code fence in a list or after spaces, a `$$` that is not at the start or the
+   end of a line, a TeX command the gate does not know), ask the translator again for the whole answer in the form the gate names. Never write, complete or repair a section yourself. If the
    translator misread something, that is a finding about how readable the statement is: say so in `PAPER.md`
    (next step), under that statement, and have a second fresh translator answer the whole text if it matters.
 5. **Quote the paper** in `sources/<id>/back-translation/PAPER.md`: for each main statement a heading line
    `## <its Lean name>`, and under it the paper's own sentence, word for word, with where it stands (the label
-   and the TeX line). Quote the TeX as it is, as plain lines (the page marks them as a quotation), with one
-   changes so that the formulas show and nothing is taken for HTML: displayed formulas between `$$` and `$$`
-   in place of `\[ … \]` or an `equation` environment, no `\label{…}`, and a space after every `<`
+   and the TeX line). Quote the TeX as it is, as plain lines (the page marks them as a quotation), with these
+   changes so that the formulas show and nothing is taken for HTML: a displayed formula between `$$` at the
+   very start of a line and `$$` at the end of a line (in place of `\[ … \]` or an `equation` environment),
+   with no `$`, backtick or empty line inside it; no `\label{…}`, and the paper's own commands written out
+   (`\mathbb{R}` where the paper has `\R`: the gate lets through the usual commands of LaTeX mathematics
+   and nothing that defines a command, sets a colour or moves what it prints); and a space after every `<`
    (`$a < b$` where the TeX has `$a<b$`; TeX reads the two alike). A remark of yours may follow the quotation, marked as yours and
    kept to a sentence or two: the author is to read the translation, not your account of it. This file is the
    only text on the page that you write; the headings of its entries are the names `RESULTS.md` gives the

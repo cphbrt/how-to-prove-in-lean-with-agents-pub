@@ -144,9 +144,12 @@ that reading to what was proved:
   - Both go on the page as they are, so neither may hold what would keep a reader from seeing the rest of the
     page. HTML does (a comment or a `<details>` hides what follows it), and programs that show Markdown do
     not agree on where HTML begins, so no `<` in them has a letter, `/`, `!` or `?` straight after it, in
-    formulas and code as well (`$a < b$`). No code block or displayed formula is left open, a code fence
-    stands at the very start of its line, no line has the form `[name]: …` (which is not shown), and every
-    character prints. A section with no word in it counts as missing.
+    formulas and code as well (`$a < b$`). No code block is left open and a code fence stands at the very
+    start of its line; a displayed formula opens with `$$` at the very start of a line and closes with `$$`
+    at the end of one, and `$$` stands nowhere else; no line has the form `[name]: …` (which is not shown),
+    and every character prints. A formula changes nothing outside itself: the TeX commands in these files
+    are among those the gate knows (`TEX`), which define nothing, set no colour and move nothing. A section
+    with no word in it counts as missing.
   - `--page` writes MAIN-STATEMENTS.md from those files and from nothing else: for each main statement whether
     it is proved yet, the quotation, the translator's section word for word, the placeholders of what it rests
     on and the Lean text folded under it (with its real name, which the reader therefore meets after the
@@ -276,7 +279,7 @@ rows, whatever its notes say: one row cannot restate two results.
 Every claim in claims.txt must be named by some row that counts, and must be PROVED or DEFINED, before `--status`
 says finished: a claim that no row names is not passed over. A file that is missing, has no such table, or has a
 table, a row or a line the gate cannot read is a reason not to be finished, never "no results"."""
-import argparse, concurrent.futures, hashlib, itertools, json, os, pathlib, re, subprocess, sys, types
+import argparse, concurrent.futures, hashlib, itertools, json, os, pathlib, re, subprocess, sys, types, unicodedata
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 STANDARD = {"propext", "Classical.choice", "Quot.sound"}
@@ -1002,30 +1005,59 @@ def sections(text, keys):
     beginning of a line (the opening line may name a language, and with backticks holds no other backtick) and
     closed by such a line with nothing else on it; any other line that begins with such a mark, after spaces, a
     quotation mark or a list mark, or inside a code block, is reported. Lines inside a code block are never
-    headings, and a block must be closed in the section it is opened in. A section holds `$$` an even number
-    of times: a displayed formula left open would take in what follows. A key that heads two sections is
-    reported, and so is a key that is underlined (`===`, `---`) to make a heading of it."""
-    found, wrong, at, fence = {}, [], None, None
+    headings, and a block must be closed in the section it is opened in. A displayed formula is held to one
+    form in the same way (DISPLAY_FORM): `$$` opens one at the very beginning of a line and closes it at the
+    end of a line, with no other `$`, no backtick and no empty line between, and no backslash before the
+    closing one. Some programs take `$$` at the start of a line for the start of a block that runs to the next
+    `$$` whatever stands between, others pair `$$` within a paragraph and skip those in code or after a
+    backslash; written in this form, both kinds pair the same two, so no formula takes in what follows it. A
+    `$$` anywhere else, and one in a code block, is reported. A key that heads two sections is reported, and
+    so is a key that is underlined (`===`, `---`) to make a heading of it."""
+    found, wrong, at, fence, formula = {}, [], None, None, None
     bare = lambda w: w.strip().strip("`*").rstrip(":.").strip().strip("`*")
     lines = text.split("\n")
     for i, line in enumerate(lines):
         lead = LEAD.match(line).end()
         mark = re.match(r"`{3,}|~{3,}", line[lead:])
         after = mark and line[lead + mark.end():]
-        if fence:
+        body = line.rstrip(" \t\r")
+        h = None if fence else HEADING.match(line)
+        key = h and bare(h.group(1))
+        if formula is not None and key in keys:
+            wrong.append(f"the displayed formula that line {formula + 1} opens with `$$` is not closed before the heading of {key}")
+            formula = None
+        if formula is not None:
+            closes = body.endswith("$$")
+            inner = body[:-2] if closes else body
+            if not body or "$" in inner or "`" in inner or (closes and inner.endswith("\\")) or mark:
+                wrong.append(f"line {i + 1}, in the displayed formula that line {formula + 1} opens, is not as the gate "
+                             f"reads a formula: {DISPLAY_FORM}")
+            if not body or closes:
+                formula = None
+        elif fence:
             if mark and mark.group()[0] == fence[0]:
                 if lead == 0 and len(mark.group()) >= len(fence) and not after.strip(" \t\r"):
                     fence = None
                 else:
                     wrong.append(f"line {i + 1}, inside a code block, is {FENCE_FORM}")
+            if "$$" in line:
+                wrong.append(f"line {i + 1}, inside a code block, holds `$$`, which some programs take for the start of "
+                             "a displayed formula there too; leave `$$` out of code")
         elif mark:
             if lead == 0 and not (mark.group()[0] == "`" and "`" in after):
                 fence = mark.group()
             else:
                 wrong.append(f"line {i + 1} is {FENCE_FORM}")
+            if "$$" in line:
+                wrong.append(f"line {i + 1} holds `$$` where the gate cannot be sure what it opens or closes: {DISPLAY_FORM}")
         else:
-            h = HEADING.match(line)
-            key = h and bare(h.group(1))
+            if "$$" in line:
+                whole = len(body) > 4 and body.endswith("$$") and body[2:-2].strip()    # (opened and closed in this line)
+                inner = body[2:-2] if whole else body[2:]
+                if not body.startswith("$$") or "$" in inner or "`" in inner or (whole and inner.endswith("\\")):
+                    wrong.append(f"line {i + 1} holds `$$` where the gate cannot be sure what it opens or closes: {DISPLAY_FORM}")
+                elif not whole:
+                    formula = i
             if h and key in keys:
                 at = key
                 if key in found:
@@ -1043,9 +1075,9 @@ def sections(text, keys):
             found[at].append(line)
     if fence and at is not None:        # (no heading is read inside a code block, so it was opened in the last section)
         wrong.append(f"the section for {at} opens a code block (a line of {fence[0] * 3}) and does not close it")
+    if formula is not None:
+        wrong.append(f"the displayed formula that line {formula + 1} opens with `$$` is not closed")
     found = {k: "\n".join(v).strip("\n") for k, v in found.items()}
-    wrong += [f"the section for {k} holds `$$` an odd number of times: a displayed formula is opened and not closed"
-              for k, v in found.items() if v.count("$$") % 2]
     return found, wrong
 
 def hides(text):
@@ -1058,22 +1090,59 @@ def hides(text):
     begins with `<` and then a letter, `/`, `!` or `?`, and a text that holds no `<` followed by one of these
     holds no HTML, whatever the program. Formulas and code are held to the same; `a < b` with a space is
     always possible. Two more things are not shown: a line `[name]: target`, which is taken for the target of
-    a link, and characters that do not print, among them line breaks other than the usual one, on which
-    programs disagree."""
+    a link (also in a list or a quotation, and with `\\]` inside the name), and characters that do not print,
+    among them line breaks other than the usual one, on which programs disagree, and the marks that turn the
+    order of a line around.
+
+    A formula can reach outside itself as well: a command defined in one formula holds in the formulas after
+    it (in MathJax), and ink in the colour of the page, or moved to where it takes up no room, covers or
+    changes another statement. So every TeX command in the text is one the gate knows (`TEX`); `\\(` and
+    `\\[`, which begin a formula for some programs only, and characters written by name or number (`&#92;`),
+    which become a backslash only after the gate has looked, are refused."""
     m = re.search(r"<[A-Za-z/!?]", text)
     if m:
         piece = re.split(r"\s", text[m.start():m.start() + 12])[0]
         return (f"it holds `{piece}`: a `<` with a letter, `/`, `!` or `?` straight after it can be taken for the "
                 "start of HTML, which can hide what follows it on the page; in formulas and in code too, a space "
                 "follows every `<` (`$a < b$`)")
-    m = re.search(r"\r(?!\n)|[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\x85\u2028\u2029]", text)
+    m = re.search(r"\r(?!\n)", text) or next((m for m in re.finditer(r"[^\n\t\r -~]", text)
+                                              if unicodedata.category(m.group()) in ("Cc", "Cf", "Cs", "Zl", "Zp")), None)
     if m:
-        return (f"line {text.count(chr(10), 0, m.start()) + 1} holds a character that does not print (U+{ord(m.group()):04X}), "
-                "which some programs take for the end of a line and others do not")
-    m = re.search(r"(?m)^ {0,3}\[(?:[^\]\n]|\n(?![ \t\r]*\n))*\]:", text)
+        return (f"line {text.count(chr(10), 0, m.start()) + 1} holds a character that does not print (U+{ord(m.group()):04X}): "
+                "such a character hides in the text, and some of them end a line for one program and not for "
+                "another, or change the order in which a line is shown")
+    m = re.search(r"(?m)^" + LEAD.pattern + r"\[(?:\\(?:[^\n]|(?=\n))|[^\]\\\n]|\n(?![ \t\r]*\n))*\]:", text)
     if m:
         return (f"line {text.count(chr(10), 0, m.start()) + 1} begins with `[…]:`, which a program that shows the page "
                 "takes for the target of a link and does not show; begin the line with another word")
+    m = re.search(r"&#|&[A-Za-z][A-Za-z0-9]+;", text)
+    if m:
+        return (f"it holds `{m.group()}`, which a program that shows the page can take for a character written by its "
+                "name or number (`&#92;` is a backslash, `&lt;` a `<`) and so for something the gate has not read; "
+                "write the character itself, and put a space after an `&` in a formula")
+    m = re.search(r"\\[()\[\]]", text)
+    if m:
+        return (f"it holds `{m.group()}`, which opens or closes a formula for some programs and is a bracket for "
+                "others; a formula stands between `$` signs, a bracket that is text needs no backslash, and after "
+                "the `\\\\` that ends a row of a formula comes a space or the end of the line")
+    for m in re.finditer(r"\\([A-Za-z]+)", text):
+        if m.group(1) not in TEX:
+            return (f"it holds `{m.group()}`, which is not among the TeX commands the gate lets onto the page. Those "
+                    "are the usual symbols, operators, accents, fonts, fractions, delimiters and matrices of LaTeX "
+                    "mathematics; a command that defines commands, sets a colour or moves what it prints could "
+                    "change or cover another part of the page, so what the gate does not know is refused. Write "
+                    "the formula without it (`\\operatorname{name}` for a named operator, `\\text{…}` for words)")
+        if m.group(1) in ("begin", "end"):
+            env = re.match(r"\{([A-Za-z]+)\*?\}", text[m.end():])
+            if not env or env.group(1) not in TEX_ENVS:
+                named = re.match(r"\{[^}\n]{0,30}\}", text[m.end():])
+                return (f"it holds `{m.group()}{named.group() if named else ''}`: after `\\begin` and `\\end` "
+                        "the gate lets through the environments of LaTeX mathematics only (`aligned`, `cases`, "
+                        "`pmatrix` and the like), named between braces straight after")
+    m = re.search(r"\\\\\s*\[\s*-", text)
+    if m:
+        return ("it holds `\\\\[-`, a line break in a formula with a negative space after it, which puts what "
+                "follows on top of what stands above; leave the space out")
     return None
 
 def says_nothing(body):
@@ -1187,6 +1256,16 @@ Theorem 2 is not what I meant, because …".
 STATE = {"PROVED": "**Proved.** Lean has checked a proof of this statement, from the standard axioms.",
          "DEFINED": "**A definition.** There is nothing to prove; Lean has accepted it as written."}
 
+def as_text(text):
+    """`text` as Markdown that shows it as it is: the name RESULTS.md gives a result is text on the page, so no
+    HTML, formula, link or code comes from it."""
+    return re.sub(r"([\\`*_{}\[\]#$|~])", r"\\\1", text).replace("&", "&amp;").replace("<", "&lt;")
+
+def as_code(name):
+    """The Lean name `name` between backticks; a name that holds a backtick would end the code it is shown as
+    and is shown as text."""
+    return f"`{name}`" if "`" not in name else as_text(name)
+
 def page_text(S):
     """MAIN-STATEMENTS.md, as the gate writes it: for each paper whose translation is on file and complete, every
     main statement with whether it is proved, the paper's sentence (PAPER.md), the translator's words
@@ -1195,8 +1274,9 @@ def page_text(S):
     has them. The same function decides whether the page on file is current."""
     out = [PAGE_INTRO]
     quote = lambda text: "\n".join(("> " + l).rstrip() for l in text.split("\n"))
-    plain = lambda text: text.replace("<", "&lt;")      # (a result's name is text: no HTML comes from RESULTS.md)
-    lean = lambda name, text: (f"<details><summary>The Lean text (in the Lean files this is <code>{plain(name)}</code>)"
+    plain, tick = as_text, as_code
+    lean = lambda name, text: (f"<details><summary>The Lean text (in the Lean files this is <code>"
+                               f"{name.replace('&', '&amp;').replace('<', '&lt;')}</code>)"
                                f"</summary>\n\n````lean\n{text}\n````\n\n</details>\n")
     several = lambda items: ", ".join(items[:40]) + (" …" if len(items) > 40 else "")
     for P in S.papers:
@@ -1214,7 +1294,7 @@ def page_text(S):
             for n in r["names"]:
                 label.setdefault(n, plain(r["label"]))
         shown = {n for _, n, _ in T.main}
-        others = [f"{label[n]} (`{n}`)" if n in label else f"`{n}`" for n in P.names if n not in shown]
+        others = [f"{label[n]} ({tick(n)})" if n in label else tick(n) for n in P.names if n not in shown]
         open_ = [n for _, n, _ in T.main if P.status[n][0] not in STATE]
         out.append(f"Text version: {T.version} (this number names the exact Lean text that was translated; it changes "
                    "whenever a statement on this page does)\n")
@@ -1600,6 +1680,88 @@ HEAD_COUNT = ("a line of dashes that does not have exactly one group of dashes f
               "above it, which is not a table. Give it one group of dashes for each column, and nothing else")
 TWO_BACKSLASHES = ("a `|` straight after two or more backslashes, which programs that show Markdown read in different "
                    "ways. Put a space between the backslashes and the bar")
+# The TeX commands that may stand in a text that goes on the mathematician's page (`hides`): the symbols, accents,
+# fonts, operators, fractions, delimiters, arrows and spaces of LaTeX mathematics, as KaTeX 0.16 lists them,
+# with a few more that MathJax knows. Left out on purpose, and so refused like any name that is not here:
+# commands that define commands (`\def`, `\newcommand`, `\let`, `\require`: in MathJax a definition made in
+# one formula holds in every formula after it), colours (ink in the colour of the page covers what is under
+# it), commands that take HTML or links (`\href`, `\htmlStyle`, `\class`, `\style`), and commands that put
+# ink where it takes up no room (`\kern`, `\hspace`, `\raisebox`, `\smash`, `\rlap`, `\rule`). With none of
+# these a formula changes nothing outside itself, and nothing it draws can pass for the page being empty.
+TEX = frozenset("""
+AA AE Alpha And Bbb Bbbk Beta Big Bigg Biggl Biggm Biggr Bigl Bigm Bigr Box Bra Braket Bumpeq Cap Chi Colonapprox
+Coloneq Coloneqq Colonsim Complex Cup DOTSB DOTSI DOTSX Dagger Darr Delta Diamond Doteq Downarrow Epsilon Eqcolon
+Eqqcolon Eta Finv Game Gamma H Harr Im Iota Join KaTeX Kappa Ket LaTeX Lambda Larr Leftarrow Leftrightarrow
+Lleftarrow Longleftarrow Longleftrightarrow Longmapsto Longrightarrow Lrarr Lsh Mu N Nu O OE Omega Omicron
+Overrightarrow P Phi Pi Pr Psi R Rarr Re Reals Rho Rightarrow Rrightarrow Rsh S Set Sigma Subset Supset Tau TeX
+Theta Uarr Uparrow Updownarrow Upsilon Vdash Vert Vvdash Xi Z Zeta aa acute ae alef alefsym aleph allowbreak alpha
+amalg angl angle angln approx approxcolon approxcoloncolon approxeq arccos arcctg arcsin arctan arctg arg argmax
+argmin ast asymp atop backepsilon backprime backsim backsimeq backslash bar barwedge bcancel because begin beta beth
+between bf big bigcap bigcirc bigcup bigg biggl biggm biggr bigl bigm bigodot bigoplus bigotimes bigr bigsqcup
+bigstar bigtriangledown bigtriangleup biguplus bigvee bigwedge binom blacklozenge blacksquare blacktriangle
+blacktriangledown blacktriangleleft blacktriangleright bm bmod bold boldsymbol bot bowtie boxdot boxed boxminus
+boxplus boxtimes bra brace brack braket breve bull bullet bumpeq c cal cancel cancelto cap cdot cdotp cdots
+centerdot cfrac ch check checkmark chi choose circ circeq circlearrowleft circlearrowright circledR circledS
+circledast circledcirc circleddash cite clubs clubsuit cnums colon colonapprox coloncolon coloncolonapprox
+coloncolonequals coloncolonminus coloncolonsim coloneq coloneqq colonequals colonminus colonsim complement cong
+coprod copyright cos cosec cosh cot cotg coth csc ctg cth cup curlyeqprec curlyeqsucc curlyvee curlywedge
+curvearrowleft curvearrowright dArr dag dagger daleth darr dashleftarrow dashrightarrow dashv dbinom dblcolon ddag
+ddagger ddddot dddot ddot ddots deg degree delta det dfrac diagdown diagup diamond diamonds diamondsuit digamma dim
+displaylimits displaystyle div divideontimes dot doteq doteqdot dotplus dots dotsb dotsc dotsi dotsm dotso dotsx
+doublebarwedge doublecap doublecup downarrow downdownarrows downharpoonleft downharpoonright ell emph empty emptyset
+end enskip enspace epsilon eqcirc eqcolon eqqcolon eqref eqsim eqslantgtr eqslantless equalscolon equalscoloncolon
+equiv eta eth exist exists exp fallingdotseq fbox flat forall frac frak frown gamma gcd ge geq geqq geqslant gets gg
+ggg gggtr gimel gnapprox gneq gneqq gnsim grave gt gtrapprox gtrdot gtreqless gtreqqless gtrless gtrsim gvertneqq
+hArr harr hat hbar hdashline hearts heartsuit hline hom hookleftarrow hookrightarrow hphantom hslash i idotsint iff
+iiiint iiint iint image imageof imath impliedby implies in inf infin infty injlim int intercal intertext intop iota
+isin it j jmath kappa ker ket lArr lBrace lVert lambda land lang langle larr lbrace lbrack lceil ldotp ldots le
+leadsto left leftarrow leftarrowtail leftharpoondown leftharpoonup leftleftarrows leftrightarrow leftrightarrows
+leftrightharpoons leftrightsquigarrow leftthreetimes leq leqq leqslant lessapprox lessdot lesseqgtr lesseqqgtr
+lessgtr lesssim lfloor lg lgroup lhd lim liminf limits limsup ll llbracket llcorner lll llless lmoustache ln
+lnapprox lneq lneqq lnot lnsim log longleftarrow longleftrightarrow longmapsfrom longmapsto longrightarrow
+looparrowleft looparrowright lor lozenge lparen lq lrArr lrarr lrcorner lt ltimes lvert lvertneqq maltese mapsfrom
+mapsto mathbb mathbbm mathbf mathbin mathcal mathclose mathds mathellipsis mathfrak mathinner mathit mathnormal
+mathop mathopen mathord mathpunct mathrel mathring mathrm mathscr mathsf mathsfit mathsterling mathstrut mathtt max
+mbox measuredangle medspace mho mid middle min minuscolon minuscoloncolon minuso mod models mp mu multimap
+nLeftarrow nLeftrightarrow nRightarrow nVDash nVdash nabla natnums natural ncong ne nearrow neg negmedspace
+negthickspace negthinspace neq newline nexists ngeq ngeqq ngeqslant ngtr ni nleftarrow nleftrightarrow nleq nleqq
+nleqslant nless nmid nobreak nobreakspace nolimits nonumber not notag notin notni nparallel nprec npreceq
+nrightarrow nshortmid nshortparallel nsim nsubseteq nsubseteqq nsucc nsucceq nsupseteq nsupseteqq ntriangleleft
+ntrianglelefteq ntriangleright ntrianglerighteq nu nvDash nvdash nwarrow o odot oe oiiint oiint oint omega omicron
+ominus operatorname operatornamewithlimits oplus ordinarycolon origof oslash otimes over overbrace overgroup
+overleftarrow overleftharpoon overleftrightarrow overline overlinesegment overrightarrow overrightharpoon overset
+owns parallel partial perp phantom phase phi pi pitchfork plim plusmn pm pmb pmod pod pounds prec precapprox
+preccurlyeq preceq precnapprox precneqq precnsim precsim prime prod projlim propto psi qquad quad r rArr rBrace
+rVert rang rangle rarr ratio rbrace rbrack rceil real reals ref restriction rfloor rgroup rhd rho right rightarrow
+rightarrowtail rightharpoondown rightharpoonup rightleftarrows rightleftharpoons rightrightarrows rightsquigarrow
+rightthreetimes risingdotseq rm rmoustache rparen rq rrbracket rtimes rvert scriptscriptstyle scriptstyle sdot
+searrow sec sect set setminus sf sh sharp shortmid shortparallel sigma sim simcolon simcoloncolon simeq sin sinh
+smallfrown smallint smallsetminus smallsmile smile sout space spades spadesuit sphericalangle sqcap sqcup sqrt
+sqsubset sqsubseteq sqsupset sqsupseteq square ss stackrel star sub sube subset subseteq subseteqq subsetneq
+subsetneqq substack succ succapprox succcurlyeq succeq succnapprox succneqq succnsim succsim sum sup supe supset
+supseteq supseteqq supsetneq supsetneqq surd swarrow tag tan tanh tau tbinom text textasciicircum textasciitilde
+textbackslash textbar textbardbl textbf textbraceleft textbraceright textcircled textcopyright textdagger
+textdaggerdbl textdegree textdollar textellipsis textemdash textendash textgreater textit textless textmd textnormal
+textquotedblleft textquotedblright textquoteleft textquoteright textregistered textrm textsc textsf textsterling
+textstyle texttt textunderscore textup tfrac tg th therefore theta thetasym thickapprox thicksim thickspace
+thinspace tilde times to top triangle triangledown triangleleft trianglelefteq triangleq triangleright
+trianglerighteq tt twoheadleftarrow twoheadrightarrow u uArr uarr ulcorner underbar underbrace undergroup
+underleftarrow underleftrightarrow underline underlinesegment underrightarrow underset unlhd unrhd uparrow
+updownarrow upharpoonleft upharpoonright uplus upsilon upuparrows urcorner utilde v vDash varDelta varGamma
+varLambda varOmega varPhi varPi varPsi varSigma varTheta varUpsilon varXi varcoppa varepsilon varinjlim varkappa
+varliminf varlimsup varnothing varphi varpi varprojlim varpropto varrho varsigma varsubsetneq varsubsetneqq
+varsupsetneq varsupsetneqq vartheta vartriangle vartriangleleft vartriangleright varvdots vcentcolon vdash vdots vec
+vee veebar vert vphantom wedge weierp widecheck widehat widetilde wp wr xLeftarrow xLeftrightarrow xRightarrow
+xcancel xhookleftarrow xhookrightarrow xi xleftarrow xleftequilibrium xleftharpoondown xleftharpoonup
+xleftrightarrow xleftrightharpoons xlongequal xmapsto xrightarrow xrightequilibrium xrightharpoondown
+xrightharpoonup xrightleftarrows xrightleftharpoons xtofrom xtwoheadleftarrow xtwoheadrightarrow yen zeta
+""".split())
+TEX_ENVS = frozenset("""array matrix pmatrix bmatrix Bmatrix vmatrix Vmatrix smallmatrix subarray cases dcases rcases
+drcases align aligned split gather gathered alignat alignedat equation multline""".split())
+DISPLAY_FORM = ("a displayed formula begins with `$$` at the very beginning of a line and ends with `$$` at the end "
+                "of that line or of a later one, with no other `$`, no backtick and no empty line between the two, and "
+                "no backslash straight before the closing `$$`; "
+                "the words before and after it stand on the lines above and below")
 FENCE_FORM = ("a code fence (``` or ~~~) the gate cannot be sure of. A code fence starts at the very beginning of "
               "its line (not in a list, in a quotation or after spaces), the line that opens one with backticks has "
               "no other backtick, and the line that closes it has nothing else on it")

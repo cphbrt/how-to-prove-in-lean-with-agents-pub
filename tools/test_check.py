@@ -4390,6 +4390,7 @@ class Text(GateTest):
             def Swap.{v, w} (α : Type w) (β : Type v) : Prop := Nonempty (α × β)
             theorem levels.{v} : (Fits Space.{0} → Fits Space.{1} → Fits Space.{v})
                 ∧ (Swap.{0, 1} (Type 0) Nat → Swap.{1, 0} Nat (Type 0)) := sorry
+            theorem shown.{v} (α : Type v) (a : α) : a = a := rfl
             class TagA (X : Type) where
               a : Nat
             class TagB (X : Type) where
@@ -4407,8 +4408,8 @@ class Text(GateTest):
             theorem collide : Apply (0 : Nat) (fun _ => ([] : List Nat)) ∧ Apply (0 : Nat) (fun _ => ([] : List Empty))
                 ∧ UseBox (0 : Nat) (@emptyBox Nat Nat) ∧ UseBox (0 : Nat) (@emptyBox Nat Empty) := sorry
             end Y
-            """}, ["Y.forms", "Y.levels", "Y.compound", "Y.collide"]))
-        names = ["Y.forms", "Y.levels", "Y.compound", "Y.collide"]
+            """}, ["Y.forms", "Y.levels", "Y.compound", "Y.collide", "Y.shown"]))
+        names = ["Y.forms", "Y.levels", "Y.compound", "Y.collide", "Y.shown"]
         freeze(p, names)
         p.write("sources/p/main.txt", "".join(n + "\n" for n in names))
         code, out = p.gate("p", "--translate")
@@ -4442,11 +4443,107 @@ class Text(GateTest):
                 "Y.UseBox (0 : Nat) (Y.emptyBox : Y.Box Nat Nat)", "Y.UseBox (0 : Nat) (Y.emptyBox : Y.Box Nat Empty)"):
             self.assertIn(part, flat)
         self.assertNotIn("theorem Y.forms.{", flat)
+        self.assertIn("theorem Y.shown : ∀ (α : Type v) (a : α), a = a", flat)       # (a level that the statement shows)
         for part in (r"Def\d+\.\{1\} Def\d+\.\{0\} → Def\d+\.\{2\} Def\d+\.\{1\} → Def\d+\.\{v \+ 1\} Def\d+\.\{v\}",
                      r"def Def\d+\.\{v\} : Type \(v \+ 1\) :=", r"def Def\d+\.\{v\} : Type v → Prop :=",
                      r"Def\d+\.\{0, 1\} Type Nat → Def\d+\.\{1, 0\} Nat Type", r"def Def\d+\.\{v, w\} : Type w → Type v → Prop :=",
                      r"@Def\d+ \(2 : Nat\) x → @Def\d+ \(1 : Nat\) x"):
             self.assertRegex(body, part)
+
+    def test_a_reading_must_give_the_term_that_is_there(self):
+        # Found by a reviewer, each of them, after the test above. A reading counted as right if what it gave
+        # was equal by definition to the argument: `id i : Fin (3 + 1)` and `Fin (1 + 3)` are, and so is every
+        # `Carrier C`. What an instance argument fixes (an out-parameter) was not tried at all. A universe level
+        # that only an instance argument's type holds counted as shown. And the library's instance was taken
+        # for the one a reader assumes where a variable in scope provides the class too.
+        names = ["Z.written", "Z.outs", "Z.insts", "Z.full", "Z.direct", "Z.usual"]
+        p = self.project(Project({"Papers/Z/Statements.lean": """            namespace Z
+            def InFirst {a b : Nat} (i : Fin (a + b)) : Prop := i.val < a
+            def Carrier (C : Nat) : Type := Nat
+            def origin {C : Nat} : Carrier C := C
+            def firstZero {a b : Nat} : Fin (a + b + 1) := ⟨a, Nat.lt_succ_of_le (Nat.le_add_right a b)⟩
+            def useN (x : Nat) : Prop := x = 0
+            def twoOrOneId : Carrier 2 := @id (Carrier 1) (@origin 1)
+            def Ph.{u} {C : Nat} (x : Carrier C) : Prop := ∃ α : Type u, Nonempty α
+            theorem written (i : Fin 4) (j : Fin (1 + 3 + 1)) (x : Carrier 2) :
+                (@InFirst 3 1 (@id (Fin (3 + 1)) i) → @InFirst 1 3 (@id (Fin (1 + 3)) i))
+                  ∧ @Eq (Fin (3 + 1 + 1)) (@firstZero 3 1) j ∧ @Eq (Carrier 1) (@origin 1) x ∧ useN twoOrOneId
+                  ∧ (@Ph.{0} 2 x → @Ph.{1} 1 x) := sorry
+            def BadHAdd {a b : Nat} [HAdd (Fin 4) (Fin 4) (Fin (a + b))] (x : Fin 4) : Prop := a < b
+            class HasCarrier (α : Type) (β : outParam Type) where
+              val : α → β
+            instance : HasCarrier Nat Nat where
+              val x := x
+            def BadOut {C : Nat} [HasCarrier Nat (Carrier C)] (x : Nat) : Prop := x ≤ C
+            def GoodOut {β : Type} [HasCarrier Nat β] (x : Nat) : Prop := ∀ y : β, HasCarrier.val x = y
+            theorem outs (x : Fin 4) (y : Nat) : (@BadHAdd 1 3 inferInstance x → @BadHAdd 3 1 inferInstance x)
+                ∧ (@BadOut 2 inferInstance y → @BadOut 1 inferInstance y) ∧ @GoodOut Nat inferInstance y := sorry
+            class LevelWitness.{u} (n : Nat) : Prop where
+              ok : Nonempty (ULift.{u} Unit)
+            instance instLW.{u} : LevelWitness.{u} 0 := ⟨⟨⟨()⟩⟩⟩
+            def LevelPred.{u} [LevelWitness.{u} 0] : Prop := ∃ α : Type u, Nonempty α
+            theorem insts : @LevelPred.{0} instLW.{0} → @LevelPred.{1} instLW.{1} := sorry
+            class Held.{u} (n : Nat) : Type u where
+              v : PUnit.{u + 1}
+            def hold.{u} (n : Nat) : Held.{u} n := ⟨⟨⟩⟩
+            def UseHeld.{u} (n : Nat) [Held.{u} n] : Prop := n = 0
+            theorem full : @UseHeld.{0} 0 (hold.{0} 0) → @UseHeld.{1} 0 (hold.{1} 0) := sorry
+            class TagA (X : Type) where
+              a : Nat
+            class TagB (X : Type) where
+              b : Nat
+            class TagAB (X : Type) where
+              out : Nat
+            instance (priority := 100) instFromAB {X : Type} [TagA X] [hb : TagB X] : TagAB X := ⟨hb.b⟩
+            instance (priority := 10000) instNatDirect : TagAB Nat := ⟨42⟩
+            theorem direct (ha : TagA Nat) (hb : TagB Nat) : @TagAB.out Nat instNatDirect = 42
+                ∧ ∀ (X : Type) (a : TagA X) (b : TagB X), @TagAB.out X (@instFromAB X a b) = 0 := sorry
+            class Dst (X : Type) where
+              d : X → X → Nat
+            class Mtr (X : Type) extends Dst X where
+              self : ∀ x, d x x = 0
+            instance natDst : Dst Nat := ⟨fun a b => a - b⟩
+            instance natDst2 : Dst Nat := natDst
+            instance natDst3 : Dst Nat := natDst
+            instance natDst4 : Dst Nat := natDst
+            instance natDst5 : Dst Nat := natDst
+            instance natDst6 : Dst Nat := natDst
+            theorem usual (m : Mtr Nat) (x y : Nat) : @Dst.d Nat natDst6 x y = 0 ∧ @Dst.d Nat m.toDst x y = 0
+                ∧ ∀ (X : Type) (k : Mtr X) (u v : X), @Dst.d X k.toDst u v = 0 := sorry
+            theorem alone (x y : Nat) : @Dst.d Nat natDst6 x y = 0 := sorry
+            end Z
+            """}, names + ["Z.alone"]))
+        names.append("Z.alone")
+        freeze(p, names)
+        p.write("sources/p/main.txt", "".join(n + "\n" for n in names))
+        code, out = p.gate("p", "--translate")
+        self.assertEqual(code, 0, out)
+        text, lean = p.read("sources/p/back-translation/TEXT.md"), p.read("sources/p/back-translation/LEAN.md")
+        body, flat = text[text.index("````lean"):], " ".join(lean.split())
+        for part in (
+                # equal by definition is not the term that is there: the type is printed
+                "Z.InFirst (id i : Fin ((3 : Nat) + (1 : Nat))) → Z.InFirst (id i : Fin ((1 : Nat) + (3 : Nat)))",
+                "(Z.firstZero : Fin ((3 : Nat) + (1 : Nat) + (1 : Nat))) = j", "(Z.origin : Z.Carrier (1 : Nat)) = x",
+                "def Z.twoOrOneId : Z.Carrier (2 : Nat) := id (Z.origin : Z.Carrier (1 : Nat))",
+                # a reading that gives the term that is there is still taken; a head printed with `@` keeps its level
+                "Z.Ph.{0} x → @Z.Ph.{1} (1 : Nat) x",
+                # what the instance a reader assumes gives for an out-parameter is tried like any other reading
+                "@Z.BadHAdd (1 : Nat) (3 : Nat) inferInstance x → @Z.BadHAdd (3 : Nat) (1 : Nat) inferInstance x",
+                "(@Z.BadOut (2 : Nat) inferInstance y → @Z.BadOut (1 : Nat) inferInstance y) ∧ Z.GoodOut y",
+                # a level that only an instance argument holds is shown by nothing
+                "theorem Z.insts : Z.LevelPred.{0} → Z.LevelPred.{1}",
+                # the library's instance where variables in scope build one, or provide the class as a parent (and
+                # the library has so many ways to it, as Mathlib has to the distance of `ℝ`, that taking a few
+                # away does not bring the variable up)
+                "@Z.TagAB.out Nat Z.instNatDirect = (42 : Nat) ∧ ∀ (X : Type) (a : Z.TagA X) (b : Z.TagB X), Z.TagAB.out X = (0 : Nat)",
+                "@Z.Dst.d Nat Z.natDst6 x y = (0 : Nat) ∧ @Z.Dst.d Nat (@Z.Mtr.toDst Nat m) x y = (0 : Nat) ∧ "
+                "∀ (X : Type) (k : Z.Mtr X) (u v : X), Z.Dst.d u v = (0 : Nat)",
+                # and with no such variable in scope the library's instance is the one assumed, as before
+                "theorem Z.alone : ∀ (x y : Nat), Z.Dst.d x y = (0 : Nat)"):
+            self.assertIn(part, flat)
+        self.assertRegex(body, r"theorem Thm\d+ : Def\d+\.\{0\} → Def\d+\.\{1\}")
+        # an instance written in full has its own level shown too
+        self.assertIn("theorem Z.full : @Z.UseHeld.{0} (0 : Nat) (Z.hold.{0} (0 : Nat)) → @Z.UseHeld.{1} (0 : Nat) (Z.hold.{1} (0 : Nat))", flat)
 
     def test_notation_of_a_borrowed_library_is_switched_off(self):
         # Found by a reviewer: a library kept under vendor/ has module names of its own (`Borrowed`, not
@@ -4618,7 +4715,7 @@ class Translated(GateTest):
 
     def test_what_is_on_the_page(self):
         p = finished(self.world())
-        p.write("sources/p/RESULTS.md", results_table(CLAIMS, "| Theorem 9 <details> | main.tex:90 | | | out of scope: Sections 1 to 4 only |\n"
+        p.write("sources/p/RESULTS.md", results_table(CLAIMS, "| Theorem 9 <details> $\\def\\x{}$ [a]: `b | main.tex:90 | | | out of scope: Sections 1 to 4 only |\n"
                                                               "| Remark 10 | main.tex:99 | | | no claim: an aside |\n"
                                                               "| Theorem 11 | main.tex:120 | | | cited background: [3] |\n"))
         p.write("sources/p/SCOPE.md", "The author: Sections 1 to 4 only.\n")
@@ -4636,8 +4733,14 @@ class Translated(GateTest):
         self.assertIn("on this page, each with every definition it rests on. The other 6 are named at the end of this section.", page)
         self.assertIn("### Written in Lean for this paper and not on this page\n\n"
                       + "".join(f"- Lemma {i + 1} (`{c}`)\n" for i, c in enumerate(CLAIMS) if i >= 2) + "\nPut together from", page)
-        # (what RESULTS.md calls a result is text on the page, not HTML that could fold the rest of it away)
-        self.assertIn("**Part of the paper only.** At your request 1 of its results were left out and are not proved: Theorem 9 &lt;details>.", page)
+        # (what RESULTS.md calls a result is text on the page, not HTML that could fold the rest of it away, nor a
+        # formula, a link or code)
+        self.assertIn("**Part of the paper only.** At your request 1 of its results were left out and are not proved: "
+                      "Theorem 9 &lt;details> \\$\\\\def\\\\x\\{\\}\\$ \\[a\\]: \\`b.", page)
+        m = p.module()
+        self.assertEqual(m.as_text("A&B <i> $x_1$ [a]: `c` \\def #1 *e* {f} | ~g~"),
+                         "A&amp;B &lt;i> \\$x\\_1\\$ \\[a\\]: \\`c\\` \\\\def \\#1 \\*e\\* \\{f\\} \\| \\~g\\~")
+        self.assertEqual((m.as_code("P.«a b»"), m.as_code("P.«a` <!--»")), ("`P.«a b»`", "P.«a\\` &lt;!--»"))
         # found by a reviewer: results recorded as stating nothing or as quoted were nowhere on the page
         self.assertIn("2 numbered item(s) of the paper are not written in Lean at all", page)
         self.assertIn("other work: Remark 10, Theorem 11. If one of them is a result of yours", page)
@@ -4738,8 +4841,13 @@ class Translated(GateTest):
                        "$$\nx </b\n$$", "a <?php", "a <!DOCTYPE", "<http://example.org>", "a\r<b"]:
             self.assertIn("a `<` with a letter, `/`, `!` or `?` straight after it", m.hides("Text.\n" + hidden + "\n") or "", hidden)
         # a formula opened in one section and closed in a later one takes in what stands between them
-        p.write(rel, answer.replace(f"## {items[1]}\n", f"$$\n\n## {items[1]}\n") + "$$\n")
-        only(self, p, f"the section for {items[0]} holds `$$` an odd number of times")
+        p.write(rel, answer.replace(f"\n## {items[1]}\n", f"$$\n## {items[1]}\n") + "$$\n")
+        only(self, p, f"opens with `$$` is not closed before the heading of {items[1]}")
+        # Found by a reviewer: the gate counted `$$` in a section, and an even number passed. But a program
+        # that shows the page does not count the one in a code block, so the other one took in the sections
+        # after it. One form is read now, as for code fences, and `$$` stands nowhere else.
+        p.write(rel, answer.replace(f"\n## {items[1]}\n", f"```\n$$\n```\n\n$$\n\n## {items[1]}\n"))
+        only(self, p, "inside a code block, holds `$$`")
         # a code fence is read in one form only: what one program takes for a fence, another takes for text
         p.write(rel, answer + "```a`b\n## x\n```\n")
         only(self, p, " is a code fence (``` or ~~~) the gate cannot be sure of")
@@ -4755,8 +4863,25 @@ class Translated(GateTest):
         self.assertEqual(m.sections(text + "\n~~~ lean `x`\n## Def1\n```\n~~~~\n\n````md\n## Def2\n~~~\n`````\n", keys)[1], [])
         self.assertEqual(m.sections("## Def1\n\n```\n\n## Def2\n\nTwo.\n", keys),
                          ({"Def1": "```\n\n## Def2\n\nTwo."}, ["the section for Def1 opens a code block (a line of ```) and does not close it"]))
-        self.assertEqual(m.sections("## Def1\n\n$$a$$ and $$\n\n## Def2\n\n$$ b $$\n", keys)[1],
-                         ["the section for Def1 holds `$$` an odd number of times: a displayed formula is opened and not closed"])
+        formula = lambda body: m.sections("## Def1\n" + body + "\n## Def2\n\nTwo.\n", keys)[1]
+        for body in ("Then\n$$ a = b $$\nholds.", "$$a\n= b$$", "$$\na \\\\\n# b\n$$\n\nAnd `c`, $d$.\n$$\\text{e}$$",
+                     "It costs \\$5 or $ 6."):
+            self.assertEqual(formula(body), [], body)
+        there = lambda n: f"line {n} holds `$$` where the gate cannot be sure what it opens or closes: {m.DISPLAY_FORM}"
+        within = lambda n: f"line {n}, in the displayed formula that line 2 opens, is not as the gate reads a formula: {m.DISPLAY_FORM}"
+        for body, why in [("`$$`\n\n$$\nx\n$$", there(2)), ("\\$$ a\n\n$$ b $$", there(2)), ("so $$ a $$", there(2)),
+                          ("$$ a $$ so", there(2)), (" $$ a $$", there(2)), ("> $$ a $$", there(2)), ("- $$ a $$", there(2)),
+                          ("$$$ a $$", there(2)), ("$$$$", there(2)), ("$$ $$", there(2)), ("$$ a $ b $$", there(2)),
+                          ("$$ a ` b $$", there(2)), ("$$ a \\$$", there(2)), ("~~~ $$\n~~~", there(2)), ("a $$", there(2)),
+                          ("And so $$", there(2)),
+                          ("$$ a\n\nb $$", within(3)), ("$$ a\n` b\n$$", within(3)), ("$$\n$ b\n$$", within(3)),
+                          ("$$ a\n$$ b\n$$", within(3)), ("$$\na \\$$", within(3)), ("$$ a\n~~~\nb $$\n~~~", within(3)),
+                          ("$$ a\n   ```\nb $$", within(3)),
+                          ("~~~\n$$ a $$\n~~~", "line 3, inside a code block, holds `$$`, which some programs take for the "
+                                                "start of a displayed formula there too; leave `$$` out of code"),
+                          ("$$ a", "the displayed formula that line 2 opens with `$$` is not closed before the heading of Def2")]:
+            self.assertEqual(formula(body)[:1], [why], body)
+        self.assertEqual(m.sections(text + "$$\nb", keys)[1][-1], "the displayed formula that line 8 opens with `$$` is not closed")
         # a heading may stand after up to three spaces, and a name underlined is a heading too
         self.assertEqual(m.sections(text + "\n   ## Def2\n\nAgain.\n", keys)[1], ["two sections for Def2"])
         self.assertEqual(m.sections(text + "\n    ## Def2\n\nAgain.\n", keys)[1], [])            # four spaces: code
@@ -4766,16 +4891,50 @@ class Translated(GateTest):
         # lines that are not shown, and characters on which programs disagree where a line ends
         p.write(rel, answer + "\n[n]: finite\n")
         only(self, p, "line 28 begins with `[…]:`, which a program that shows the page takes for the target of a link")
-        self.assertIn("line 3 begins with `[…]:`", m.hides("a\n\n  [a\nb]: c\n"))
-        for shown in ("a\n\n    [n]: code\n", "a [n]: b\n", "[a\n\nb]: c\n", "[a, b] : c\n"):
-            self.assertIsNone(m.hides(shown), shown)
+        # (found by a reviewer: also in a quotation or a list, and with an escaped bracket in the name)
+        for hidden in ("  [a\nb]: c", '[a\\]]: /x "a hidden line"', "> [a]: /x", "- [a]: /x", "1. [a]: /x", "    [a]: /x",
+                       "[a\\\nb]: c", "[\\\\]: c"):
+            self.assertIn("line 3 begins with `[…]:`", m.hides("a\n\n" + hidden + "\n") or "", hidden)
+        for shown in ("a [n]: b\n", "[a\n\nb]: c\n", "[a, b] : c\n", "[" + "\\" * 4001 + "\n", "[a] and (b): c\n"):
+            self.assertIsNone(m.hides(shown), shown[:20])
         for ch in "\x0c\x0b\x1c\x85  \x00\x7f":
             self.assertIn(f"line 2 holds a character that does not print (U+{ord(ch):04X})", m.hides(f"a\nb{ch}```\nc\n"), repr(ch))
         self.assertIn("(U+000D)", m.hides("a\rb\n"))
+        for ch in "\u202e\u200b\u2066\u00ad\ufeff":            # (written right to left, of no width, a hyphen that is not shown)
+            self.assertIn(f"line 1 holds a character that does not print (U+{ord(ch):04X})", m.hides(f"a{ch}b\n") or "", repr(ch))
+        # A formula changes nothing outside itself: in MathJax a command defined in one formula holds in all the
+        # formulas after it, ink in the colour of the page covers what is under it, and what is moved without
+        # taking up room lands on another statement. Only the commands the gate knows are let through.
+        for bad in ("def", "gdef", "edef", "xdef", "let", "futurelet", "global", "long", "newcommand", "renewcommand",
+                    "providecommand", "DeclareMathOperator", "newenvironment", "require", "csname", "catcode", "expandafter",
+                    "color", "textcolor", "colorbox", "fcolorbox", "pagecolor", "bbox", "enclose", "red", "href", "url",
+                    "htmlStyle", "htmlClass", "htmlId", "htmlData", "style", "class", "cssId", "includegraphics", "mmlToken",
+                    "toggle", "texttip", "mathtip", "unicode", "kern", "mkern", "hskip", "mskip", "hspace", "vspace",
+                    "mspace", "raisebox", "raise", "lower", "smash", "rlap", "llap", "clap", "mathrlap", "mathllap",
+                    "mathclap", "rule", "Rule", "genfrac", "above", "abovewithdelims", "vcenter", "hbox", "vbox", "verb",
+                    "mathchoice", "relax", "char", "label", "tiny", "Huge", "mySymbol"):
+            self.assertNotIn(bad, m.TEX)
+            self.assertIn(f"it holds `\\{bad}`, which is not among the TeX commands the gate lets onto the page",
+                          m.hides(f"Then $x \\{bad}{{a}} y$.\n") or "", bad)
+        self.assertIn("it holds `\\def`", m.hides("$\\\\def\\le{\\ge}$"))              # (`\\def`, which Markdown shows as `\def`)
+        for hidden, why in [("$\\begin{CD} A \\end{CD}$", "it holds `\\begin{CD}`: after `\\begin` and `\\end`"),
+                            ("$\\begin\\alpha$", "it holds `\\begin`: after `\\begin` and `\\end`"),
+                            ("$a \\end{verbatim}$", "it holds `\\end{verbatim}`: after `\\begin` and `\\end`"),
+                            ("a &#92;def", "it holds `&#`"), ("&bsol;def", "it holds `&bsol;`"), ("&lt;details>", "it holds `&lt;`"),
+                            ("\\(x\\)", "it holds `\\(`, which opens or closes a formula for some programs"),
+                            ("\\[x", "it holds `\\[`"), ("x\\]", "it holds `\\]`"), ("$a \\\\[2pt] b$", "it holds `\\[`"),
+                            ("$a \\\\\n  [-3em] b$", "it holds `\\\\[-`, a line break in a formula with a negative space"),
+                            ("$a \\\\ [ -1em] b$", "it holds `\\\\[-`")]:
+            self.assertIn(why, m.hides(hidden + "\n") or "", hidden)
+        for shown in ("$\\begin{aligned} a &= b \\\\ &\\le c \\end{aligned}$", "$\\begin{pmatrix*}[r] 1 \\end{pmatrix*}$, $\\begin{align*} x \\end{align*}$",
+                      "$a \\\\ [x, y] b$, $x \\& y$, R&D; a & b; $\\{x \\mid x \\,\\|\\, y\\}$", "é ∀ ∫ ⟨x⟩ 𝔸 ℝ ‖x‖ “q” – — … × ᵀ ₁ \u00a0",
+                      "$\\operatorname*{arg\\,max}_{x} \\lVert x \\rVert \\mathbbm{1} \\tfrac12 \\xrightarrow{f} \\mathcal{L}^2 \\text{ if } \\forall\\, \\varepsilon$"):
+            self.assertIsNone(m.hides(shown + "\n"), shown)
         for shown in ("a\r\nb\tc\n", "é ∀ ∫ ⟨x⟩ 𝔸 ℝ\n", "a < b, a <- b, a <| b, x <= y, a <2, < a, a<\n"):
             self.assertIsNone(m.hides(shown), shown)
         # mathematics and code with a space after every `<` are let through
-        p.write(rel, answer + "If $a < b$ and $c>d$, then $$x < y>z$$; in Lean, `a < b ∧ b <= c`, and $\\langle x, y \\rangle$.\n\n"
+        p.write(rel, answer + "If $a < b$ and $c>d$, then\n$$x < y>z$$\nand\n$$\nu < v \\\\\nv < w\n$$\n"
+                              "In Lean, `a < b ∧ b <= c`, and $\\langle x, y \\rangle$.\n\n"
                               "```lean\nexample : a < b ∧ (b <| c) = d ∧ a <-> b\n```\n\n~~~\n## not a heading\n~~~~\n")
         only(self, p, "MAIN-STATEMENTS.md is not the page the gate writes")
         p.gate("--page")
@@ -4785,6 +4944,8 @@ class Translated(GateTest):
         paper = p.read("sources/p/back-translation/PAPER.md")
         p.write("sources/p/back-translation/PAPER.md", paper + "<!-- -->\n")
         only(self, p, "PAPER.md does not quote the paper for every main statement once (it holds `<!--`")
+        p.write("sources/p/back-translation/PAPER.md", paper + "As in the paper, $\\renewcommand{\\le}{\\ge} a \\le b$.\n")
+        only(self, p, "PAPER.md does not quote the paper for every main statement once (it holds `\\renewcommand`")
         p.write("sources/p/back-translation/PAPER.md", paper + f"## {CLAIMS[0]}\n\nAnother sentence.\n")
         only(self, p, f"PAPER.md does not quote the paper for every main statement once (two sections for {CLAIMS[0]})")
 

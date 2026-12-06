@@ -35,23 +35,28 @@ from what is printed:
   instances    An instance argument is left out only where it is the one a reader assumes: the one instance
                resolution finds at that place, and the only candidate in scope. Every other one (the metric
                of an outer binder where an inner one is in scope, either of two metrics on one type, an
-               instance that an `open scoped` supplied, an instance built from one of two candidates) is
-               printed in full, with `@`. Otherwise `dist x y = dist x y` can be a statement about two
-               different metrics.
+               instance that an `open scoped` supplied, an instance built from one of two candidates, the
+               library's instance where a variable in scope provides one of its own: the usual distance of
+               `ℝ` under `(m : MetricSpace ℝ)`) is printed in full, with `@`. Otherwise `dist x y = dist x y`
+               can be a statement about two different metrics.
   implicits    An implicit argument is left out only where a reader who matches the type a function asks of
-               an argument with the type that argument is printed with gets it, and gets the value it has
-               (or where an instance fixes it, as the type of `a * b`). That is tried on each application,
-               because the form of a type promises nothing: `i : Fin 4` shows neither `a` nor `b` of
-               `Fin (a + b)`; and if `Carrier C` is defined to be `ℝ` for every `C`, then `x : Carrier 2`
-               is accepted where `Carrier 1` is asked for. One that cannot be read is shown: the term is
+               an argument with the type that argument is printed with gets it, and gets the term that is
+               there, as written: equal after unfolding is not enough, since `Fin (id 3 + 1)` read as
+               `Fin (3 + 1)` is another text. Likewise where an instance fixes it, as the type of `a * b`:
+               the instance a reader assumes for the printed arguments must give that very term. That is
+               tried on each application, because the form of a type promises nothing: `i : Fin 4` shows
+               neither `a` nor `b` of `Fin (a + b)`; and if `Carrier C` is defined to be `ℝ` for every `C`,
+               then `x : Carrier 2` is accepted where `Carrier 1` is asked for. One that cannot be read is
+               shown: the term is
                printed with its type, `(Set.univ : Set ℕ)`, where the type holds it and is not known from
                where the term stands; otherwise the application is printed with all its arguments,
                `@Bounded (1 : ℝ) f`. Otherwise `Bounded f → Bounded f` can be a statement about two bounds.
                What is known from where a term stands is kept by place: in `Apply (0 : ℕ) fun x ↦ Set.univ`
                with `Apply {α β} (x : α) (f : α → Set β)` the first argument gives `α`, and that says
                nothing about `β`, whatever `β` is.
-  universes    A constant with a universe parameter that is in the type of none of its arguments is printed
-               with its levels (`Small.{0}`; `Space.{0}`, where `Space.{u} : Type (u + 1)`); a placeholder
+  universes    A constant with a universe parameter that is in the type of none of its arguments (instance
+               arguments, which are not printed, do not count) is printed with its levels (`Small.{0}`;
+               `Space.{0}`, where `Space.{u} : Type (u + 1)`); a placeholder
                likewise, also where it is used at two levels. A declaration that has universe parameters
                is written out with them after its name, in their order (`def Def1.{u, v}`).
   proofs       A proof inside a term is printed as `(⋯ : statement)`, and the statement is marked like any
@@ -211,11 +216,12 @@ def withLevels (e : Expr) : Expr := marked `pp.universes e
 
 /-- Whether `ci` has a universe parameter that none of its arguments can show: one that is not in the type
 of any of its binders (`def Small.{u} : Prop := …`, and `def Space.{u} : Type (u + 1)`, whose level is only in
-the type of the whole: `Fits Space.{0}` and `Fits Space.{1}` are two statements). -/
+the type of the whole: `Fits Space.{0}` and `Fits Space.{1}` are two statements). An instance argument is
+not printed and shows nothing: a level that only the type of one holds counts as shown by none. -/
 def phantomLevels (ci : ConstantInfo) : Bool :=
   let rec binders (t : Expr) (s : CollectLevelParams.State) : CollectLevelParams.State :=
     match t with
-    | .forallE _ d b _ => binders b (collectLevelParams s d)
+    | .forallE _ d b bi => binders b (if bi == .instImplicit then s else collectLevelParams s d)
     | .mdata _ b => binders b s
     | _ => s
   let shown := (binders ci.type {}).params
@@ -270,14 +276,41 @@ def form (f : Expr) (n : Nat) : MetaM Shape := do
 def Shape.implicit (s : Shape) (i : Nat) : Bool :=
   s.kinds[i]? matches some .implicit | some .strictImplicit
 
+/-- Whether two terms are the same to a reader: the same term written the same way, but for the proofs in
+them, of which only the statements are printed, and the names of bound variables. Not "the same by
+definition": `Fin 4` and `Fin (3 + 1)` are the same type and are read differently by whoever reads `a` and `b`
+off `Fin (a + b)`. -/
+partial def sameTerm (a b : Expr) : MetaM Bool := do
+  let a := a.consumeMData
+  let b := b.consumeMData
+  if a == b then return true
+  if (← try isProof a catch _ => pure false) && (← try isProof b catch _ => pure false) then
+    return ← sameTerm (← instantiateMVars (← inferType a)) (← instantiateMVars (← inferType b))
+  match a, b with
+  | .app f x, .app g y => sameTerm f g <&&> sameTerm x y
+  | .lam n d e bi, .lam _ d' e' _ | .forallE n d e bi, .forallE _ d' e' _ =>
+    sameTerm d d' <&&> withLocalDecl n bi d fun x => sameTerm (e.instantiate1 x) (e'.instantiate1 x)
+  | .letE n t v e _, .letE _ t' v' e' _ =>
+    sameTerm t t' <&&> sameTerm v v' <&&> withLetDecl n t v fun x => sameTerm (e.instantiate1 x) (e'.instantiate1 x)
+  | .proj s i x, .proj s' i' y => pure (s == s' && i == i') <&&> sameTerm x y
+  | .const n us, .const m vs => return n == m && us.length == vs.length && (us.zip vs).all fun (u, v) => u.isEquiv v
+  | .sort u, .sort v => return u.isEquiv v
+  | _, _ => return false
+
 /-- Reading arguments of `f args` off a type, tried: the type of argument `j` (of the whole, for `j` the
 number of arguments), with unknowns in place of the arguments `open_` and the other arguments as they are, is
 matched with `against`, as a reader matches `Fin ?n` with the `Fin 4` they see. Returned are those of `open_`
-to which the match gives a value with nothing unknown left in it, and the value they have. So the form of a
-type promises nothing by itself. An argument of type `Fin 4` shows nothing of `a` and `b` in `Fin (a + b)`;
-one of type `ℝ` nothing of `C` in `Carrier C`, though `Carrier C` is `ℝ` by definition; and where the reader
-sees `x : Carrier 2` and reads `C = 2`, that counts only if `C` is 2 there (with `Carrier C` being `ℝ` for
-every `C`, Lean accepts `x` for any other `C` as well). -/
+to which the match gives a value with nothing unknown left in it, and that value is the term they are, as it
+would be written (`sameTerm`). So the form of a type promises nothing by itself. An argument of type `Fin 4`
+shows nothing of `a` and `b` in `Fin (a + b)`; one of type `ℝ` nothing of `C` in `Carrier C`, though
+`Carrier C` is `ℝ` by definition; and where the reader sees `x : Carrier 2` and reads `C = 2`, that counts only
+if `C` is 2 there (with `Carrier C` being `ℝ` for every `C`, Lean accepts `x` for any other `C` as well).
+
+The value read must be the argument as written, not merely equal to it by definition. What the reader reads
+is then the term Lean has, part for part, so that the type they work out for any part of it is the type Lean
+has for that part, in the same words: with `i : Fin 4`, `id i` is read as an element of `Fin 4`, and a
+function that takes `Fin (a + b)` shows nothing of `a` and `b` on it, although Lean may hold
+`@id (Fin (3 + 1)) i` there. -/
 def readOff (f : Expr) (args : Array Expr) (j : Nat) (open_ : Array Nat) (against : MetaM Expr) : MetaM (Array Nat) := do
   if open_.isEmpty then return #[]
   try
@@ -293,27 +326,40 @@ def readOff (f : Expr) (args : Array Expr) (j : Nat) (open_ : Array Nat) (agains
         let .forallE _ d _ _ ← whnf type | return #[]
         type := d
       unless ← isDefEq type (← against) do return #[]
-      open_.filterM fun k => do
-        let v ← instantiateMVars vals[k]!
-        if v.hasExprMVar then pure false else isDefEq v args[k]!
+      open_.filterM fun k => do sameTerm (← instantiateMVars vals[k]!) args[k]!    -- (an unknown left in it is not the term)
   catch _ => return #[]
+
+/-- The type of the instance a reader assumes for the class `cls` (an application of a class to its
+arguments): the type that the instance resolution finds has by itself. Resolution leaves the outputs of a
+class open while it searches (`HAdd (Fin 4) (Fin 4) ?γ`) and only then compares, so for `HAdd (Fin 4) (Fin 4)
+(Fin (1 + 3))` it finds the addition of `Fin 4`, whose type says `Fin 4`. -/
+def assumedInstanceType (cls : Expr) : MetaM Expr := do
+  let some inst ← synthInstance? cls | throwError "no instance"
+  instantiateMVars (← inferType inst)
 
 /-- `s`, the shape `f` has by its form, with every reading it promises tried on the arguments `args`: of an
 implicit argument off the type of a later argument, as that type is where it is printed, and off the type of
-the whole, as it is printed when the whole is printed with its type. (What an instance needs to be found is
-left as it is.) -/
+the whole, as it is printed when the whole is printed with its type. An output of a class is read off the
+type of the instance a reader assumes there, the one found when the output is not given: `HAdd (Fin 4) (Fin 4)
+?γ` gives `Fin 4`, which shows nothing of `a` and `b` where `Fin (a + b)` is asked for. (What an instance
+needs to be found is left as it is.) -/
 def Shape.confirmed (s : Shape) (f : Expr) (args : Array Expr) : MetaM Shape := do
   let n := s.kinds.size
   if n > args.size then return s
   let mut deps := #[]
+  let mut outs := #[]
   for j in [0:n] do
-    if s.kinds[j]! == .instImplicit then deps := deps.push s.deps[j]!
+    if s.kinds[j]! == .instImplicit then
+      deps := deps.push s.deps[j]!
+      let got ← readOff f args j (s.outs[j]!.filter s.implicit) (do assumedInstanceType (← instantiateMVars (← inferType args[j]!)))
+      outs := outs.push (s.outs[j]!.filter fun i => !s.implicit i || got.contains i)
     else
       let got ← readOff f args j (s.deps[j]!.filter s.implicit) (do instantiateMVars (← inferType args[j]!))
       deps := deps.push (s.deps[j]!.filter fun i => !s.implicit i || got.contains i)
+      outs := outs.push s.outs[j]!
   let whole := (Array.range n).filter fun i => s.implicit i && s.inResult[i]!
   let got ← readOff f (args.extract 0 n) n whole (do instantiateMVars (← inferType (mkAppN f (args.extract 0 n))))
-  return { s with deps, inResult := (Array.range n).map got.contains }
+  return { s with deps, outs, inResult := (Array.range n).map got.contains }
 
 /-- What is needed of `f` applied to `args`, for a reader of the text. -/
 def shape (f : Expr) (args : Array Expr) : MetaM Shape := do
@@ -424,7 +470,8 @@ partial def evident (known : Known) (e : Expr) : MetaM Bool := do
 /-- Whether the instance argument `a` is the one a reader assumes. That is the case if it is the one instance
 resolution finds for its type, here, with nothing opened, and if no second candidate is in scope: where it
 comes from a variable (`[MetricSpace X]`, or a metric bound by a quantifier), taking that variable away must
-leave nothing that could stand in its place, neither another variable nor an instance of the library. An
+leave nothing that could stand in its place, neither another variable nor an instance of the library; and
+where it is an instance of the library, no variable in scope may provide another once it is taken away. An
 instance of `Decidable` always passes: which one an `if` uses does not change its value, and Lean's own choice
 (`Classical.propDecidable` under `open Classical`) says nothing. -/
 def expected (a : Expr) : MetaM Bool := do
@@ -442,6 +489,48 @@ def expected (a : Expr) : MetaM Bool := do
       let others := local_.filter fun li => !gone.contains li.fvar.fvarId!
       if let some other ← withReader (fun c => { c with localInstances := others }) <| synthInstance? type then
         unless ← withNewMCtxDepth <| isDefEq other a do return false    -- (the same thing under another name, a `have`, passes)
+    unless used.isEmpty do return true
+    -- An instance of the library, or of this project, that resolution prefers to what a variable in scope
+    -- provides (`dist x y` on `ℝ` under `(m : MetricSpace ℝ)` is the usual distance, not that of `m`). A
+    -- reader who sees the variable takes it to be the one used. First the plain case: a variable whose
+    -- structure holds what is asked for, as a metric space holds a distance.
+    let env ← getEnv
+    if let .const target _ := type.getAppFn then
+      for li in local_ do
+        let .const cls _ := (← whnfR (← instantiateMVars (← inferType li.fvar))).getAppFn | continue
+        let some path := (if cls == target then some [] else getPathToBaseStructure? env target cls) | continue
+        let step (e : Expr) (proj : Name) : MetaM Expr := do       -- (`S.toP`, of the parameters of `S` and then `e : S …`)
+          let t ← whnfR (← instantiateMVars (← inferType e))
+          let e' := mkAppN (.const proj t.getAppFn.constLevels!) (t.getAppArgs.push e)
+          check e'
+          return e'
+        let some held ← (try some <$> path.foldlM step li.fvar catch _ => pure none) | continue
+        if ← withNewMCtxDepth <| isDefEq (← inferType held) type then
+          unless ← withNewMCtxDepth <| isDefEq held a do return false
+    -- Then whatever else a variable could do. Where one could matter (its type is about nothing that the
+    -- instance's type does not hold), the instances `a` is built from are taken away, and what resolution
+    -- finds then must be the same thing again; so on, a few times.
+    let inType := (collectFVars {} type).fvarIds
+    let near ← local_.anyM fun li => do
+      return (collectFVars {} (← instantiateMVars (← inferType li.fvar))).fvarIds.all inType.contains
+    unless near do return true
+    let leaves (e : Expr) : MetaM (Array Name) := e.getUsedConstants.filterM fun c => do
+      unless Meta.isInstanceCore env c do return false
+      let some ci := env.find? c | return false
+      forallTelescope ci.type fun xs _ => xs.allM fun x => return (← x.fvarId!.getBinderInfo) != .instImplicit
+    let mut gone : Array Name := #[]
+    let mut now := a
+    for _ in [0:4] do
+      let more := (← leaves now).filter (!gone.contains ·)
+      if more.isEmpty then return true
+      gone := gone ++ more
+      let other? ← withoutModifyingEnv do
+        modifyEnv fun env => Meta.instanceExtension.modifyState env fun s => gone.foldl (·.eraseCore ·) s
+        resetSynthInstanceCache
+        try synthInstance? type finally resetSynthInstanceCache
+      let some other := other? | return true
+      unless ← withNewMCtxDepth <| isDefEq other a do return false
+      now := other
     return true
   catch _ => return false
 
@@ -536,7 +625,7 @@ partial def inFull (e : Expr) : M Expr := do
     let mut out := #[]
     for h : i in [0:args.size] do
       out := out.push (← if infos[i]?.any (·.isInstImplicit) then inFull args[i] else mark .nothing args[i])
-    return explicitly (mkAppN f out)
+    return explicitly (mkAppN (← mark .nothing f) out)
   | _ => mark .nothing e
 end
 
