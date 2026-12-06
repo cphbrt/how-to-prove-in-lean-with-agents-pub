@@ -256,8 +256,8 @@ claims.txt, and the gate reports each of them PROVED or DEFINED. (Each name stan
 semicolons, spaces and `<br>` separate names. A cell with anything else in it, such as a name without
 backticks, a remark or a struck-out name, is not read and its row is not done: remarks belong in `Notes`. An
 empty cell, or one of dashes, names nothing.) The name a row gives its result (the `Result` cell) heads that
-result on the mathematician's page, so it is held to what any text on that page is held to (`hides`): a row
-whose name holds HTML, a TeX command the gate does not know or a character that does not print cannot be read.
+result on the mathematician's page, so it is plain words: a row whose name holds `$`, a backslash, HTML or a
+character that does not print cannot be read.
 A row is left
 out of the count only if its `Notes` cell begins with the marker `no claim:` or `cited background:` (the words,
 then a colon; or the words alone), and its `Lean name` cell can be read. A sentence that begins with the words
@@ -928,7 +928,24 @@ def written_out(F, names):
                  "state it so that the helper is not needed, or file an issue of kind \"environment\" with this message, "
                  "docs/7-issues.md.)")
     rows = [tuple(w[1:]) for w in (l.split(" ", 4) for l in lines) if w[0] == "NAME" and len(w) == 5]
-    return (d / "text.anon").read_text(), (d / "text.real").read_text(), rows, below
+    anon, real = (d / "text.anon").read_text(), (d / "text.real").read_text()
+    # A name may hold a line break (`«a⏎b»`), and Lean prints it as one. The text is shown in a code block, with
+    # a line `-- name` over each declaration: no line of a name may end that block or pass for such a line.
+    if re.search(r"(?m)^[ \t]*(?:`{3,}|~{3,})", real + "\n" + anon) or len(items_of(real)) != len(items_of(anon)):
+        sys.exit("Could not write out the statements: a name in the Lean source holds a line break, and the text Lean "
+                 "printed with it has a line that would end the code block the text is shown in, or one that reads as "
+                 "the heading of another declaration. Nothing was written. Rename what is named so (a declaration or "
+                 "a variable): a name is written on one line.")
+    m = unprinting(real)              # (the other text is this one with names replaced: it holds nothing more)
+    if m:
+        text = "\n" + real + "\n"           # (each declaration is under a line `-- its name`, the first one too)
+        at = text.rfind("\n-- ", 0, m.start() + 1)
+        which = text[at + 4:text.find("\n", at + 1)].strip() if at >= 0 else "a declaration"
+        sys.exit(f"Could not write out the statements: the text Lean printed for {which} holds a character that "
+                 f"does not print (U+{ord(m.group()):04X}). Such a character hides in the text or changes the order in "
+                 "which a line is shown, to the translator and on the mathematician's page, so nothing was written. "
+                 "It stands in a name or in a string of the Lean source: write the source without it.")
+    return anon, real, rows, below
 
 def items_of(body):
     """The declarations of a text written by tools/Text.lean, in order: [(heading, text)]. Each begins with a
@@ -1070,6 +1087,13 @@ def sections(text, keys):
     found = {k: "\n".join(v).strip("\n") for k, v in found.items()}
     return found, wrong
 
+def unprinting(text):
+    """The first character of `text` that does not print, as a match, or None: a carriage return that does not
+    end a line, a control character, a format character (among them the marks that turn the order of a line
+    around and the characters of no width), half of a surrogate pair, a line or paragraph separator."""
+    return re.search(r"\r(?!\n)", text) or next((m for m in re.finditer(r"[^\n\t\r -~]", text)
+                                                  if unicodedata.category(m.group()) in ("Cc", "Cf", "Cs", "Zl", "Zp")), None)
+
 def hides(text):
     """What in a text that is put on the mathematician's page could keep a reader from seeing part of the page,
     as a phrase for the refusal, or None.
@@ -1095,8 +1119,7 @@ def hides(text):
         return (f"it holds `{piece}`: a `<` with a letter, `/`, `!` or `?` straight after it can be taken for the "
                 "start of HTML, which can hide what follows it on the page; in formulas and in code too, a space "
                 "follows every `<` (`$a < b$`)")
-    m = re.search(r"\r(?!\n)", text) or next((m for m in re.finditer(r"[^\n\t\r -~]", text)
-                                              if unicodedata.category(m.group()) in ("Cc", "Cf", "Cs", "Zl", "Zp")), None)
+    m = unprinting(text)
     if m:
         return (f"line {text.count(chr(10), 0, m.start()) + 1} holds a character that does not print (U+{ord(m.group()):04X}): "
                 "such a character hides in the text, and some of them end a line for one program and not for "
@@ -1245,16 +1268,19 @@ weaker conclusion, a different object), tell the agent in your own words, for ex
 Theorem 2 is not what I meant, because …".
 
 **First check how this page is shown to you.** The formulas are written in TeX, and programs differ in how
-they show them. The next line must show the set of a and b, with its braces, and beside it a column with 1
-above 2:
+they show them. The next line must show three things: the set of a and b, with its braces; a column with 1
+above 2; and a sum of x and y, each with a small 2 set high and a number set low (1 under x, 2 under y):
 
-$$ \\{a, b\\} \\qquad \\begin{pmatrix} 1 \\\\ 2 \\end{pmatrix} $$
+$$ \\{a, b\\} \\qquad \\begin{pmatrix} 1 \\\\ 2 \\end{pmatrix} \\qquad x^{2}_{1} + y^{2}_{2} $$
 
-If the braces are missing, or 1 and 2 stand side by side, the program you are reading with changes formulas
+And this line of text must show the same set and the same sum: $\\{a, b\\}$ and $x^{2}_{1} + y^{2}_{2}$.
+
+If braces are missing, if 1 and 2 stand side by side, or if one of the two lines shows underscores, dollar
+signs or slanted words where the other shows a formula, the program you are reading with changes formulas
 before it shows them (the GitHub website does this), and a formula on this page may then not show what was
-written: open the file in a program that shows the line above as described, for example the Markdown preview
-of VS Code. If you see the dollar signs and backslashes themselves, the formulas are not typeset; they are then
-exactly what was written, to be read as TeX.
+written: open the file in a program that shows both lines as described, for example the Markdown preview of
+VS Code. If you see the dollar signs and backslashes themselves in both lines, the formulas are not typeset;
+they are then exactly what was written, to be read as TeX.
 """
 
 STATE = {"PROVED": "**Proved.** Lean has checked a proof of this statement, from the standard axioms.",
@@ -1263,14 +1289,18 @@ STATE = {"PROVED": "**Proved.** Lean has checked a proof of this statement, from
 def as_text(text):
     """`text` as Markdown that shows it as it is: the name RESULTS.md gives a result is text on the page, so no
     HTML, link or code comes from it. A program that typesets formulas after it has read the Markdown takes
-    the backslashes away again and may typeset what stands between two `$`; `results` has held the name to
-    what any text on the page is held to (`hides`), so such a formula can do nothing to the rest of the page."""
+    the backslashes away again and would typeset what stands between two `$`, also between the `$` of one name
+    and that of the next in a list; so `results` lets no `$` and no backslash into a name, and holds it to
+    what any text on the page is held to (`hides`)."""
     return re.sub(r"([\\`*_{}\[\]#$|~])", r"\\\1", text).replace("&", "&amp;").replace("<", "&lt;")
 
 def as_code(name):
-    """The Lean name `name` between backticks; a name that holds a backtick would end the code it is shown as
-    and is shown as text."""
-    return f"`{name}`" if "`" not in name else as_text(name)
+    """The Lean name `name` as code: between backticks, one more of them than the longest run of backticks in
+    the name, and a space apart from them where the name begins or ends with a backtick or a space (so
+    CommonMark reads code spans). Nothing in the name is then read as Markdown or as a formula."""
+    run = "`" * (1 + max((len(r) for r in re.findall(r"`+", name)), default=0))
+    pad = " " if name[:1] in ("`", " ") or name[-1:] in ("`", " ") else ""
+    return f"{run}{pad}{name}{pad}{run}"
 
 def page_text(S):
     """MAIN-STATEMENTS.md, as the gate writes it: for each paper whose translation is on file and complete, every
@@ -1288,7 +1318,7 @@ def page_text(S):
     for P in S.papers:
         if P.id == "example" and len(S.papers) > 1:
             continue
-        out.append(f"## Paper `{P.id}`\n")
+        out.append(f"## Paper {as_code(P.id)}\n")
         T = on_file(P) if not P.untranslated else None
         if T is None:
             out.append("**Nothing to read here at present.** The main statements of this paper are not translated yet, or "
@@ -1718,7 +1748,7 @@ doublebarwedge doublecap doublecup downarrow downdownarrows downharpoonleft down
 end enskip enspace epsilon eqcirc eqcolon eqqcolon eqref eqsim eqslantgtr eqslantless equalscolon equalscoloncolon
 equiv eta eth exist exists exp fallingdotseq fbox flat forall frac frak frown gamma gcd ge geq geqq geqslant gets gg
 ggg gggtr gimel gnapprox gneq gneqq gnsim grave gt gtrapprox gtrdot gtreqless gtreqqless gtrless gtrsim gvertneqq
-hArr harr hat hbar hdashline hearts heartsuit hline hom hookleftarrow hookrightarrow hphantom hslash i idotsint iff
+hArr harr hat hbar hdashline hearts heartsuit hline hom hookleftarrow hookrightarrow hslash i idotsint iff
 iiiint iiint iint image imageof imath impliedby implies in inf infin infty injlim int intercal intertext intop iota
 isin it j jmath kappa ker ket lArr lBrace lVert lambda land lang langle larr lbrace lbrack lceil ldotp ldots le
 leadsto left leftarrow leftarrowtail leftharpoondown leftharpoonup leftleftarrows leftrightarrow leftrightarrows
@@ -1736,7 +1766,7 @@ nrightarrow nshortmid nshortparallel nsim nsubseteq nsubseteqq nsucc nsucceq nsu
 ntrianglelefteq ntriangleright ntrianglerighteq nu nvDash nvdash nwarrow o odot oe oiiint oiint oint omega omicron
 ominus operatorname operatornamewithlimits oplus ordinarycolon origof oslash otimes over overbrace overgroup
 overleftarrow overleftharpoon overleftrightarrow overline overlinesegment overrightarrow overrightharpoon overset
-owns parallel partial perp phantom phase phi pi pitchfork plim plusmn pm pmb pmod pod pounds prec precapprox
+owns parallel partial perp phase phi pi pitchfork plim plusmn pm pmb pmod pod pounds prec precapprox
 preccurlyeq preceq precnapprox precneqq precnsim precsim prime prod projlim propto psi qquad quad r rArr rBrace
 rVert rang rangle rarr ratio rbrace rbrack rceil real reals ref restriction rfloor rgroup rhd rho right rightarrow
 rightarrowtail rightharpoondown rightharpoonup rightleftarrows rightleftharpoons rightrightarrows rightsquigarrow
@@ -1757,7 +1787,7 @@ updownarrow upharpoonleft upharpoonright uplus upsilon upuparrows urcorner utild
 varLambda varOmega varPhi varPi varPsi varSigma varTheta varUpsilon varXi varcoppa varepsilon varinjlim varkappa
 varliminf varlimsup varnothing varphi varpi varprojlim varpropto varrho varsigma varsubsetneq varsubsetneqq
 varsupsetneq varsupsetneqq vartheta vartriangle vartriangleleft vartriangleright varvdots vcentcolon vdash vdots vec
-vee veebar vert vphantom wedge weierp widecheck widehat widetilde wp wr xLeftarrow xLeftrightarrow xRightarrow
+vee veebar vert wedge weierp widecheck widehat widetilde wp wr xLeftarrow xLeftrightarrow xRightarrow
 xcancel xhookleftarrow xhookrightarrow xi xleftarrow xleftequilibrium xleftharpoondown xleftharpoonup
 xleftrightarrow xleftrightharpoons xlongequal xmapsto xrightarrow xrightequilibrium xrightharpoondown
 xrightharpoonup xrightleftarrows xrightleftharpoons xtofrom xtwoheadleftarrow xtwoheadrightarrow yen zeta
@@ -1933,11 +1963,23 @@ def unreviewed(name, fact, rows, where="REVIEW.md"):
 
 # --- every paper at once: the progress page and the finish checklist ---------------------------------------------
 
+PAPER_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 def claim_names(pdir):
     """The names in claims.txt, in order: one per line, blank lines and lines beginning with `#` skipped. A
-    name listed twice stops the gate: counting it twice is how copies of one claim look like several results."""
+    name listed twice stops the gate: counting it twice is how copies of one claim look like several results.
+    So does a folder or a claim whose name could not be shown as it is: both go on the mathematician's page."""
+    if not PAPER_ID.fullmatch(pdir.name):
+        sys.exit(f"sources/{pdir.name!r} cannot be the folder of a paper: its name goes on the mathematician's page and "
+                 "into commands as it is, so it is made of the letters a to z and A to Z, digits, `.`, `_` and `-` and "
+                 "begins with a letter or a digit. Rename the folder.")
     lines = [l.strip() for l in (pdir / "claims.txt").read_text(encoding="utf-8-sig", errors="replace").splitlines()]
     names = [l for l in lines if l and not l.startswith("#")]
+    odd = [n for n in names if not is_name(n)]
+    if odd:
+        sys.exit(f"sources/{pdir.name}/claims.txt lists what cannot be shown as a Lean name: {', '.join(repr(n) for n in odd[:5])}"
+                 + (" …" if len(odd) > 5 else "") + ". A claim is one Lean name on a line by itself. A name that holds "
+                 "a backtick, a character that does not print or two spaces in a row cannot be put on the mathematician's "
+                 "page as it is: rename the declaration.")
     twice = sorted({n for n in names if names.count(n) > 1}) if len(set(names)) < len(names) else []
     if twice:
         sys.exit(f"sources/{pdir.name}/claims.txt lists a claim more than once: {', '.join(twice[:10])}"
@@ -2180,6 +2222,13 @@ def results(pdir):
             notes = " ".join(re.sub(r"[`*]", "", raw[notes_at]).lower().split()).strip("_ ")
             names = names_in(raw[name_at])
             label = plain[label_at] if label_at is not None and len(plain) > label_at else next((c for k, c in enumerate(plain) if k != name_at and c), "")
+            if "$" in label or "\\" in label:
+                bad.append((i, "a row whose name for the result holds `$` or a backslash. The name heads the result on "
+                               "the mathematician's page and stands there in lists beside the names of other results; "
+                               "some programs would typeset a formula in it, and with it whatever stands between two "
+                               "such names. Write the name in plain words, without TeX (\"Theorem 2.4\", \"Lemma 3 "
+                               "(compactness)\")"))
+                continue
             hidden = hides(label)
             if hidden:              # (the label is one line, so "line 1" is the label)
                 bad.append((i, "a row whose name for the result cannot go on the mathematician's page, where it heads "

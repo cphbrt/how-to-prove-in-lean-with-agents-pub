@@ -38,11 +38,18 @@ from what is printed:
                either of two metrics on one type, an instance that an `open scoped` supplied, an instance
                built from one of two candidates, the library's instance where a variable in scope provides
                one of its own: the usual distance of `ℝ` under `(m : MetricSpace ℝ)`, and the distance of
-               `ℝ × ℝ` built from it; an instance where a rule of lower priority would use a variable in
-               scope) is printed in full, with `@`. Otherwise `dist x y = dist x y` can be a statement about
-               two different metrics. The class is the one asked for, not the one the instance says it is
-               of: the order of `ℕᵒᵈ` fits where an order of `ℕ` is asked for, the two types being the same
-               by definition, and `1 ≤ 0` with it is a true statement that must not be printed so.
+               `ℝ × ℝ` or of `Fin 2 → ℝ` built from it; an instance where a rule of lower priority would
+               use a variable in scope) is printed in full, with `@`. Otherwise `dist x y = dist x y` can be
+               a statement about two different metrics. What an instance is built from is read off the
+               instance resolution finds, so it does not matter how the one in the term is written (through
+               a `fun`, a field, a `def`). And the instance found must be one the reader can look up: the
+               library's, or made of declarations of this project that the term itself names (they are
+               written out with the statement). Where an instance is defined by its fields
+               (`instance : MetricSpace T := { dist := d, … }`), the instance found for a distance on `T` is
+               that very one; so there the fields are printed. The class is the one asked for, not the
+               one the instance says it is of: the order of `ℕᵒᵈ` fits where an order of `ℕ` is asked for,
+               the two types being the same by definition, and `1 ≤ 0` with it is a true statement that
+               must not be printed so.
   implicits    An implicit argument is left out only where a reader who matches the type a function asks of
                an argument with the type that argument is printed with gets it, and gets the term that is
                there, as written: equal after unfolding is not enough, since `Fin (id 3 + 1)` read as
@@ -488,35 +495,73 @@ partial def evident (known : Known) (e : Expr) : MetaM Bool := do
     return (Array.range s.kinds.size).all fun i => !s.implicit i || det[i]! || !s.inResult[i]!
   | _ => return true
 
-/-- The instance `a`, asked for as a `type`, and every instance it is built from, each with the type asked of
-it where it stands. -/
-partial def instancesIn (a type : Expr) : MetaM (Array (Expr × Expr)) := do
-  let mut out := #[(a, type)]
+/-- The declarations that are shown where they are used and not written out: the name each is shown under,
+given the placeholder of its parent. `none` for a declaration that is written out by itself. -/
+def derived? (env : Environment) (n : Name) : Option (Name × String) :=
+  match env.find? n with
+  | some (.ctorInfo v) => some (v.induct, if isStructure env v.induct then "mk" else s!"ctor{v.cidx + 1}")
+  | some (.recInfo v) => some (v.all.headD v.name, "rec")
+  | _ =>
+    match env.getProjectionFnInfo? n with
+    | some info => match env.find? info.ctorName with
+      | some (.ctorInfo c) => some (c.induct, s!"field{info.i + 1}")
+      | _ => none
+    | none =>
+      if isAuxRecursor env n || isNoConfusion env n then
+        match n with
+        | .str p s => some (p, s)
+        | _ => none
+      else none
+
+/-- Whether `ok` holds of the instance `a`, asked for as a `type`, and of every instance it is built from, each
+with its class: the class itself, with a reducible name for it unfolded (`abbrev`).
+A family of instances (`[∀ i, Dist (X i)]`, filled by `fun i ↦ …`) is looked at under its binder. This is for
+an instance as resolution builds it, which is rules and variables applied to each other; a term written by
+hand can keep its parts out of sight (behind a `fun`, a field `s.1`, a `def`). -/
+partial def allParts (a type : Expr) (ok : Expr → Expr → MetaM Bool) : MetaM Bool := do
+  let type ← whnfR (← instantiateMVars type)
+  if let .forallE n d b bi := type then
+    return ← withLocalDecl n bi d fun x => allParts (a.beta #[x]) (b.instantiate1 x) ok
+  unless ← ok a type do return false
   let args := a.getAppArgs
-  if args.isEmpty then return out
-  try
-    let infos := (← getFunInfoNArgs a.getAppFn args.size).paramInfo
-    let asked ← askedTypes a.getAppFn args
-    for h : i in [0:args.size] do
-      if infos[i]?.any (·.isInstImplicit) then out := out ++ (← instancesIn args[i] asked[i]!)
-  catch _ => pure ()
-  return out
+  if args.isEmpty then return true
+  let some infos ← (try pure (some (← getFunInfoNArgs a.getAppFn args.size).paramInfo) catch _ => pure none) | return true
+  for h : i in [0:args.size] do
+    if infos[i]?.any (·.isInstImplicit) then
+      -- (what resolution put here is of the class asked for here, up to names it sees through)
+      unless ← allParts args[i] (← inferType args[i]) ok do return false
+  return true
 
 /-- Whether the instance argument `a`, which stands where a `type` is asked for, is the one a reader assumes.
 That is the case if it is the one instance resolution finds for that type, here, with nothing opened, and if
 no second candidate is in scope: where it comes from a variable (`[MetricSpace X]`, or a metric bound by a
 quantifier), taking that variable away must leave nothing that could stand in its place, neither another
 variable nor an instance of the library; and no variable in scope may provide another in place of an instance
-of the library that it uses, or of a rule by which it is built. An instance of `Decidable` always passes:
-which one an `if` uses does not change its value, and Lean's own choice (`Classical.propDecidable` under
-`open Classical`) says nothing. -/
-def expectedOf (a type : Expr) : MetaM Bool := do
+of the library that it uses, or of a rule by which it is built. And a reader must be able to look up what
+they assume: whatever of this project (`ours`) the instance found is made of must be named in `a` itself. An
+instance of `Decidable` always passes: which one an `if` uses does not change its value, and Lean's own choice
+(`Classical.propDecidable` under `open Classical`) says nothing. -/
+def expectedOf (ours : Name → Bool) (a type : Expr) : MetaM Bool := do
   try
     if ← forallTelescopeReducing type fun _ body => return body.getAppFn.isConstOf ``Decidable then return true
     let some found ← synthInstance? type | return false
     unless ← withNewMCtxDepth <| isDefEq found a do return false
+    -- The instance found may be another term than `a`, equal to it by definition, and made of declarations of
+    -- this project that `a` does not name. Those are not written out with the statement (only what a
+    -- statement uses is), so the reader would be referred to something that is not on the page; and where
+    -- an instance is defined by its fields (`instance : MetricSpace T := { dist := d, … }`), the instance
+    -- found for a distance on `T` is that very one, and "the distance of `T`" would stand in the only place
+    -- where that distance is given. Then `a` is printed, which is what is there.
+    -- (A field or a constructor is written out with its structure.)
+    let env ← getEnv
+    let home (c : Name) : Name := ((derived? env c).map (·.1)).getD c
+    let named := a.getUsedConstants.map home
+    if found.getUsedConstants.any (fun c => ours c && !named.contains (home c)) then return false
+    -- From here on the question is what a reader could take the instance to be, and the instance they do
+    -- not see is `found`: what it is built from is read off `found`, not off `a`, which is the same thing
+    -- but may be written so that its parts do not show (`(fun _ ↦ …) ()`, `s.1`, a `def` in between).
     let local_ ← getLocalInstances
-    let used := (collectFVars {} a).fvarIds.filter fun id => local_.any (·.fvar.fvarId! == id)
+    let used := (collectFVars {} found).fvarIds.filter fun id => local_.any (·.fvar.fvarId! == id)
     -- Without all the variables it is built from, and without each of them by itself (an instance built from
     -- `[A X]` and the later of two `[B X]`: without that one, the same construction takes the other).
     let without := (if used.size > 1 then #[used] else #[]) ++ used.map (#[·])
@@ -528,29 +573,33 @@ def expectedOf (a type : Expr) : MetaM Bool := do
     -- An instance of the library, or of this project, that resolution prefers to what a variable in scope
     -- provides (`dist x y` on `ℝ` under `(m : MetricSpace ℝ)` is the usual distance, not that of `m`). A
     -- reader who sees the variable takes it to be the one used. First the plain case, for the instance and
-    -- for every instance inside it (the distance of `ℝ × ℝ` is built from that of `ℝ`): a variable whose
-    -- structure holds what is asked for, as a metric space holds a distance.
-    let env ← getEnv
-    for (part, asked) in ← instancesIn a type do
-      let .const target _ := asked.getAppFn | continue
+    -- for every instance inside it (the distance of `ℝ × ℝ` is built from that of `ℝ`, that of `Fin 2 → ℝ`
+    -- from a family of them): a variable whose structure holds what is asked for, as a metric space holds a
+    -- distance. A variable that is a family (`h : ∀ i, MetricSpace (X i)`) holds it at each index.
+    let agrees (part asked : Expr) : MetaM Bool := do
+      let .const target _ := asked.getAppFn | return true
       for li in local_ do
-        let .const cls _ := (← whnfR (← instantiateMVars (← inferType li.fvar))).getAppFn | continue
-        let some path := (if cls == target then some [] else getPathToBaseStructure? env target cls) | continue
-        let step (e : Expr) (proj : Name) : MetaM Expr := do       -- (`S.toP`, of the parameters of `S` and then `e : S …`)
-          let t ← whnfR (← instantiateMVars (← inferType e))
-          let e' := mkAppN (.const proj t.getAppFn.constLevels!) (t.getAppArgs.push e)
-          check e'
-          return e'
-        let some held ← (try some <$> path.foldlM step li.fvar catch _ => pure none) | continue
-        if ← withNewMCtxDepth <| isDefEq (← inferType held) asked then
-          unless ← withNewMCtxDepth <| isDefEq held part do return false
+        let same ← withNewMCtxDepth do
+          let (at_, _, body) ← forallMetaTelescopeReducing (← instantiateMVars (← inferType li.fvar))
+          let .const cls _ := (← whnfR body).getAppFn | return true
+          let some path := (if cls == target then some [] else getPathToBaseStructure? env target cls) | return true
+          let step (e : Expr) (proj : Name) : MetaM Expr := do     -- (`S.toP`, of the parameters of `S` and then `e : S …`)
+            let t ← whnfR (← instantiateMVars (← inferType e))
+            let e' := mkAppN (.const proj t.getAppFn.constLevels!) (t.getAppArgs.push e)
+            check e'
+            return e'
+          let some held ← (try some <$> path.foldlM step (mkAppN li.fvar at_) catch _ => pure none) | return true
+          if ← isDefEq (← inferType held) asked then isDefEq held part else return true
+        unless same do return false
+      return true
+    unless ← allParts found type agrees do return false
     -- Then whatever else a variable could do: by a rule of lower priority than the one resolution took, or
-    -- in place of an instance of the library. Each instance and each rule that `a` is made of is taken away
-    -- in turn, and what resolution finds without it must be the same thing again; that is followed a few
-    -- steps, taking away as well what was found in its place (not the rest of `a`, which what was found
-    -- still uses: without that, nothing would be found at all).
+    -- in place of an instance of the library. Each instance and each rule that `found` is made of is taken
+    -- away in turn, and what resolution finds without it must be the same thing again; that is followed a
+    -- few steps, taking away as well what was found in its place (not the rest of `found`, which what was
+    -- found still uses: without that, nothing would be found at all).
     let rules (e : Expr) : Array Name := e.getUsedConstants.filter (Meta.isInstanceCore env)
-    let mine := rules a
+    let mine := rules found
     for first in mine do
       let mut gone := #[first]
       for _ in [0:3] do
@@ -570,7 +619,7 @@ def expectedOf (a type : Expr) : MetaM Bool := do
 def expected (a type : Expr) : M Bool := do
   let key := (a, type, (← getLocalInstances).map (·.fvar.fvarId!))
   if let some known := (← (← read).asked.get)[key]? then return known
-  let answer ← expectedOf a type
+  let answer ← expectedOf (← read).ours.contains a type
   (← read).asked.modify (·.insert key answer)
   return answer
 
@@ -667,6 +716,10 @@ partial def inFull (e : Expr) : M Expr := do
     for h : i in [0:args.size] do
       out := out.push (← if infos[i]?.any (·.isInstImplicit) then inFull args[i] else mark .nothing args[i])
     return explicitly (mkAppN (← mark .nothing f) out)
+  | .lam n t b bi =>
+    let t ← mark .all t
+    withLocalDecl n bi t fun x => return .lam n t ((← inFull (b.instantiate1 x)).abstract #[x]) bi
+  | .proj s i b => return .proj s i (← inFull b)
   | _ => mark .nothing e
 end
 
@@ -914,24 +967,6 @@ def item (n : Name) : M (Option String) := do
   | .defnInfo v => some <$> definition n ci v.value
   | .opaqueInfo v => some <$> definition n ci v.value
   | _ => return none
-
-/-- The declarations that are shown where they are used and not written out: the name each is shown under,
-given the placeholder of its parent. `none` for a declaration that is written out by itself. -/
-def derived? (env : Environment) (n : Name) : Option (Name × String) :=
-  match env.find? n with
-  | some (.ctorInfo v) => some (v.induct, if isStructure env v.induct then "mk" else s!"ctor{v.cidx + 1}")
-  | some (.recInfo v) => some (v.all.headD v.name, "rec")
-  | _ =>
-    match env.getProjectionFnInfo? n with
-    | some info => match env.find? info.ctorName with
-      | some (.ctorInfo c) => some (c.induct, s!"field{info.i + 1}")
-      | _ => none
-    | none =>
-      if isAuxRecursor env n || isNoConfusion env n then
-        match n with
-        | .str p s => some (p, s)
-        | _ => none
-      else none
 
 end Text
 

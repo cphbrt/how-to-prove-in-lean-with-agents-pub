@@ -3080,8 +3080,9 @@ class WhatTheReaderSees(GateTest):
 
     def setUp(self):
         # Every name the files below use is a claim, so that a file is refused for how it is written and not
-        # because it has a row for something that is no claim (which has its own test).
-        self.p = self.project(Project({}, ["P.plain", "P.other", "P.pl_ain", "P.plain_", "P.\u00aba  b\u00bb", "P.\u00aba b\u00bb"]))
+        # because it has a row for something that is no claim (which has its own test). (A name with two
+        # spaces in a row cannot be a claim at all: claims.txt is refused for it, which has its own test too.)
+        self.p = self.project(Project({}, ["P.plain", "P.other", "P.pl_ain", "P.plain_", "P.\u00aba b\u00bb"]))
         self.m = self.p.module()
 
     def review(self, text):
@@ -4555,7 +4556,8 @@ class Text(GateTest):
         # would use a variable in scope was never reached, when the rule taken was not itself an instance of
         # the library with nothing under it, or when the variable's type had more in it than the class asked.
         names = ["V.asked", "V.both", "V.outAsked", "V.pair", "V.pairAlone", "V.inScope", "V.shared", "V.partialLocal", "V.noLocal",
-                 "V.outLocal", "V.chain", "V.chainAlone", "V.outSame", "V.overLibrary", "V.mixed"]
+                 "V.outLocal", "V.chain", "V.chainAlone", "V.outSame", "V.overLibrary", "V.mixed", "V.viaFam", "V.viaDef",
+                 "V.twoAlone", "V.chainHidden"]
         p = self.project(Project({"Papers/V/Statements.lean": """            namespace V
             def Dual (α : Type) : Type := α
             instance instLEDual : LE (Dual Nat) := ⟨fun a b => @LE.le Nat instLENat b a⟩
@@ -4609,11 +4611,11 @@ class Text(GateTest):
             instance (priority := 10) fromRR {X : Type} [h : RR X] : PP X := ⟨h.r⟩
             instance pNat : PP Nat := ⟨0⟩
             instance pNat2 : PP Nat := pNat
+            instance pNat3 : PP Nat := pNat
             instance qFromP {X : Type} [h : PP X] : QQ X := ⟨h.p⟩
             theorem chain (h : RR Nat) : QQ.q Nat = 0 := sorry
             theorem chainAlone : QQ.q Nat = 0 := sorry
-            def viaDual : OutOf (Dual Nat) Nat := instOutNat
-            theorem outSame (x : Nat) : @UseOut Nat viaDual x := sorry
+            theorem outSame (x : Nat) : @UseOut Nat (@id (OutOf (Dual Nat) Nat) instOutNat) x := sorry
             theorem overLibrary (i : Dst Nat) (x y : Nat) : Dst.d x y = 0 := sorry
             class KA (X : Type) where
               a : Nat
@@ -4624,6 +4626,19 @@ class Text(GateTest):
             instance kBoth {X : Type} [KA X] [h : KB X] : KAB X := ⟨h.b⟩
             instance kbNat : KB Nat := ⟨7⟩
             theorem mixed (a : KA Nat) (b : KB Nat) : KAB.out Nat = 0 := sorry
+            def Fam : Type := ∀ [LE Nat], Nat → Prop
+            def useFam : Unit → Fam := fun _ => fun [LE Nat] n => n ≤ 0
+            theorem viaFam : @useFam () instLEDual 1 ∧ @useFam () instLENat 0 := sorry
+            def DstNat : Type := Dst Nat
+            def special : DstNat := natDst
+            theorem viaDef (m : Mtr Nat) (p q : Nat × Nat) : @Dst.d (Nat × Nat) (@prodDst Nat Nat special special) p q = 0 := sorry
+            class Two (X : Type) where
+              n : Nat
+            instance twoA : Two Nat := ⟨1⟩
+            instance twoB : Two Nat := ⟨2⟩
+            theorem twoAlone : Two.n Nat = 2 := sorry
+            def hiddenQ : QQ Nat := qFromP
+            theorem chainHidden (h : RR Nat) : @QQ.q Nat hiddenQ = 0 := sorry
             end V
             """}, names))
         freeze(p, names)
@@ -4650,11 +4665,11 @@ class Text(GateTest):
                 "theorem V.partialLocal : ∀ (X : Type) (ha : V.TagA X) (hb : V.TagB X), @V.TagAB.out X (@V.instFromA X ha) = (42 : Nat)",
                 "theorem V.noLocal : V.TagAB.out Nat = (42 : Nat)",
                 "theorem V.outLocal : ∀ (Y : Type) (h : V.TagXY Nat Y), @V.TagX.out Nat V.instXNat = (42 : Nat)",
-                # the variable comes up only two steps on: without the instance used the library has a second one,
-                # and without that one a rule of low priority takes the variable
-                "theorem V.chain : ∀ (h : V.RR Nat), @V.QQ.q Nat (@V.qFromP Nat V.pNat2) = (0 : Nat)",
+                # the variable comes up only three steps on: without the instance used the library has a second
+                # one, without that one a third, and without that a rule of low priority takes the variable
+                "theorem V.chain : ∀ (h : V.RR Nat), @V.QQ.q Nat (@V.qFromP Nat V.pNat3) = (0 : Nat)",
                 "theorem V.chainAlone : V.QQ.q Nat = (0 : Nat)",
-                # the instance a reader assumes, under another name whose type speaks of the other name for `Nat`:
+                # the instance a reader assumes, written so that its type speaks of the other name for `Nat`:
                 # what it fixes is read off the class asked for, where it is what a reader assumes, and nothing
                 # needs writing out (read off the class the instance says it is of, it would be `Empty`)
                 "theorem V.outSame : ∀ (x : Nat), V.UseOut x",
@@ -4662,8 +4677,228 @@ class Text(GateTest):
                 # scope where the library has an instance too; and an instance built from two variables where
                 # the library has another for one of them
                 "theorem V.overLibrary : ∀ (i : V.Dst Nat) (x y : Nat), @V.Dst.d Nat i x y = (0 : Nat)",
-                "theorem V.mixed : ∀ (a : V.KA Nat) (b : V.KB Nat), @V.KAB.out Nat (@V.kBoth Nat a b) = (0 : Nat)"):
+                "theorem V.mixed : ∀ (a : V.KA Nat) (b : V.KB Nat), @V.KAB.out Nat (@V.kBoth Nat a b) = (0 : Nat)",
+                # (found by a reviewer who read the list of breakages: these had no test) a function whose type
+                # shows the class it asks for only once a definition is unfolded
+                "theorem V.viaFam : @V.useFam () V.instLEDual (1 : Nat) ∧ V.useFam () (0 : Nat)",
+                # an instance inside the one used whose own type is a definition: it stands where `Dst Nat` is asked
+                "theorem V.viaDef : ∀ (m : V.Mtr Nat) (p q : Nat × Nat), "
+                "@V.Dst.d (Nat × Nat) (@V.prodDst Nat Nat V.special V.special) p q = (0 : Nat)",
+                # with no variable in scope, the later of two instances of the library is the one assumed
+                "theorem V.twoAlone : V.Two.n Nat = (2 : Nat)",
+                # an instance written as a definition of this project that does not name what resolution finds
+                # (see `test_an_instance_that_is_left_out_can_be_looked_up`)
+                "theorem V.chainHidden : ∀ (h : V.RR Nat), @V.QQ.q Nat V.hiddenQ = (0 : Nat)"):
             self.assertIn(part, flat)
+
+    def test_what_an_instance_is_built_from_is_looked_at_everywhere(self):
+        # Found by a reviewer, after the test above. The instances inside an instance were looked for among
+        # its instance arguments only: not under the binder of a family of instances (the distance of
+        # `Fin 2 → ℝ` is built from `fun i ↦ the distance of ℝ`), not behind a field taken from a structure,
+        # and the class asked for was not recognized under another name for it (an `abbrev`); nor was a
+        # variable in scope that is itself a family of instances. They are now read off the instance that
+        # resolution finds, which is always rules applied to rules, and no longer off the term as written:
+        # that one can also hide them behind a `fun`.
+        names = ["U.family", "U.familyOf", "U.familyAlone", "U.viaAlias", "U.viaAliasAlone", "U.field", "U.fieldAlone", "U.behindFun",
+                 "U.behindFunAlone", "U.aliasInScope", "U.otherFamily", "U.otherField"]
+        p = self.project(Project({"Papers/U/Statements.lean": """            import Lean
+            namespace U
+            class Dst (X : Type) where
+              d : X → X → Nat
+            class PMtr (X : Type) extends Dst X where
+              p : Nat
+            class Mtr (X : Type) extends PMtr X where
+              self : ∀ x, d x x = 0
+            instance natPMtr : PMtr Nat := { d := fun a b => a - b, p := 0 }
+            instance natPMtr2 : PMtr Nat := natPMtr
+            instance natPMtr3 : PMtr Nat := natPMtr
+            instance natPMtr4 : PMtr Nat := natPMtr
+            instance natPMtr5 : PMtr Nat := natPMtr
+            instance natPMtr6 : PMtr Nat := natPMtr
+            instance piDst {ι : Type} {X : ι → Type} [∀ i, Dst (X i)] : Dst (∀ i, X i) := ⟨fun _ _ => 0⟩
+            instance prodPMtr {X Y : Type} [PMtr X] [PMtr Y] : PMtr (X × Y) :=
+              { d := fun p q => Dst.d p.1 q.1 + Dst.d p.2 q.2, p := 0 }
+            abbrev AliasPMtr (X : Type) := PMtr X
+            def useAlias [d : AliasPMtr Nat] (x y : Nat) : Nat := @Dst.d Nat d.toDst x y
+            theorem family (m : Mtr Nat) (f g : Bool → Nat) : Dst.d f g = 0 := sorry
+            theorem familyOf (h : ∀ _ : Bool, Mtr Nat) (f g : Bool → Nat) : Dst.d f g = 0 := sorry
+            theorem familyAlone (f g : Bool → Nat) : Dst.d f g = 0 := sorry
+            theorem viaAlias (m : Mtr Nat) (x y : Nat) : useAlias x y = 0 := sorry
+            theorem viaAliasAlone (x y : Nat) : useAlias x y = 0 := sorry
+            abbrev AliasMtr (X : Type) := Mtr X
+            theorem aliasInScope (m : AliasMtr Nat) (x y : Nat) : Dst.d x y = 0 := sorry
+            open Lean Elab Term Meta in
+            elab "firstField% " t:term : term => do
+              let e ← elabTerm t none
+              let .const S _ := (← whnf (← inferType e)).getAppFn | throwError "not a structure"
+              return .proj S 0 e
+            theorem field (m : Mtr Nat) (p q : Nat × Nat) :
+                @Dst.d (Nat × Nat) (firstField% (inferInstance : PMtr (Nat × Nat))) p q = 0 := sorry
+            theorem fieldAlone (p q : Nat × Nat) :
+                @Dst.d (Nat × Nat) (firstField% (inferInstance : PMtr (Nat × Nat))) p q = 0 := sorry
+            theorem behindFun (m : Mtr Nat) (p q : Nat × Nat) :
+                @Dst.d (Nat × Nat) ((fun (_ : Unit) => (inferInstance : PMtr (Nat × Nat)).toDst) ()) p q = 0 := sorry
+            def piOther {ι : Type} {X : ι → Type} [∀ i, Dst (X i)] : Dst (∀ i, X i) := ⟨fun _ _ => 1⟩
+            theorem otherFamily (f g : Bool → Nat) : @Dst.d (Bool → Nat) piOther f g = 0 := sorry
+            def twist [PMtr Nat] : PMtr (Nat × Nat) := { d := fun _ _ => 5, p := 0 }
+            theorem otherField (p q : Nat × Nat) : @Dst.d (Nat × Nat) (firstField% (twist : PMtr (Nat × Nat))) p q = 0 := sorry
+            theorem behindFunAlone (p q : Nat × Nat) :
+                @Dst.d (Nat × Nat) ((fun (_ : Unit) => (inferInstance : PMtr (Nat × Nat)).toDst) ()) p q = 0 := sorry
+            end U
+            """}, names))
+        freeze(p, names)
+        p.write("sources/p/main.txt", "".join(n + "\n" for n in names))
+        code, out = p.gate("p", "--translate")
+        self.assertEqual(code, 0, out)
+        flat = " ".join(p.read("sources/p/back-translation/LEAN.md").split())
+        family = ("@U.Dst.d (Bool → Nat) (@U.piDst Bool (fun (a : Bool) ↦ Nat) fun (i : Bool) ↦ @U.PMtr.toDst Nat U.natPMtr6) "
+                  "f g = (0 : Nat)")
+        product = "(@inferInstance (U.PMtr (Nat × Nat)) (@U.prodPMtr Nat Nat U.natPMtr6 U.natPMtr6))"
+        for part in (
+                # a family of instances, under a variable that holds one and under a variable that is a family
+                "theorem U.family : ∀ (m : U.Mtr Nat) (f g : Bool → Nat), " + family,
+                "theorem U.familyOf : ∀ (h : Bool → U.Mtr Nat) (f g : Bool → Nat), " + family,
+                "theorem U.familyAlone : ∀ (f g : Bool → Nat), U.Dst.d f g = (0 : Nat)",
+                # the class asked for under another name
+                "theorem U.viaAlias : ∀ (m : U.Mtr Nat) (x y : Nat), @U.useAlias U.natPMtr6 x y = (0 : Nat)",
+                "theorem U.viaAliasAlone : ∀ (x y : Nat), U.useAlias x y = (0 : Nat)",
+                # (and the class of the variable in scope under another name)
+                "theorem U.aliasInScope : ∀ (m : U.AliasMtr Nat) (x y : Nat), @U.Dst.d Nat (@U.PMtr.toDst Nat U.natPMtr6) x y = (0 : Nat)",
+                # an instance written as a field of a structure, and as a function applied
+                f"theorem U.field : ∀ (m : U.Mtr Nat) (p q : Nat × Nat), @U.Dst.d (Nat × Nat) {product}.1 p q = (0 : Nat)",
+                "theorem U.fieldAlone : ∀ (p q : Nat × Nat), U.Dst.d p q = (0 : Nat)",
+                "theorem U.behindFun : ∀ (m : U.Mtr Nat) (p q : Nat × Nat), @U.Dst.d (Nat × Nat) "
+                f"((fun (x : Unit) ↦ @U.PMtr.toDst (Nat × Nat) {product}) ()) p q = (0 : Nat)",
+                "theorem U.behindFunAlone : ∀ (p q : Nat × Nat), U.Dst.d p q = (0 : Nat)",
+                # (found by breaking the printer on purpose) an instance that is printed in full is printed in
+                # full all the way down, also under a `fun` and behind a field, where what stands there is the
+                # instance a reader assumes: `@U.piOther … fun i ↦ U.PMtr.toDst` would leave open of which type
+                "theorem U.otherFamily : ∀ (f g : Bool → Nat), @U.Dst.d (Bool → Nat) "
+                "(@U.piOther Bool (fun (a : Bool) ↦ Nat) fun (i : Bool) ↦ @U.PMtr.toDst Nat U.natPMtr6) f g = (0 : Nat)",
+                "theorem U.otherField : ∀ (p q : Nat × Nat), @U.Dst.d (Nat × Nat) (@U.twist U.natPMtr6).1 p q = (0 : Nat)"):
+            self.assertIn(part, flat)
+
+    def test_an_instance_that_is_left_out_can_be_looked_up(self):
+        # Found by a translator, who wrote that it could not tell which function an instance held: an instance
+        # of a class that extends another, given by its fields, was written out as `Class2.mk (0 : Nat)`. The
+        # part for the class it extends is an instance argument of `mk`, and the instance resolution finds
+        # for it is the very one being defined, so "the usual one" stood in the only place where the function
+        # is given. The same for a definition that is no instance where an instance with the same fields
+        # exists that the definition does not name: the instance is not written out with it. And an instance
+        # of a class of the library given by its fields could not be written out at all: Lean showed its
+        # fields in braces with the names of the proofs, and the gate stopped for the names.
+        names = ["L.uses", "L.far", "L.usual", "L.usualUnder"]
+        p = self.project(Project({"Papers/L/Statements.lean": """            namespace L
+            class Dst (X : Type) where
+              d : X → X → Nat
+            class PMtr (X : Type) extends Dst X where
+              p : Nat
+            instance natPMtr : PMtr Nat := { d := fun a b => a - b, p := 0 }
+            instance natPMtr2 : PMtr Nat := natPMtr
+            instance prodPMtr {X Y : Type} [PMtr X] [PMtr Y] : PMtr (X × Y) :=
+              { d := fun p q => Dst.d p.1 q.1 + Dst.d p.2 q.2, p := 0 }
+            def again : PMtr Nat := { d := fun a b => a - b, p := 5 }
+            def first : PMtr Bool := { d := fun _ _ => 7, p := 1 }
+            instance boolPMtr : PMtr Bool := first
+            instance unitDst : Dst Unit := ⟨fun _ _ => 3⟩
+            instance unitPMtr : PMtr Unit := { p := 2 }
+            theorem uses (x y : Nat) (p q : Nat × Nat) (b : Bool) (u : Unit) :
+                Dst.d x y = 0 ∧ Dst.d p q = 0 ∧ again.p = 5 ∧ Dst.d b b = 7 ∧ PMtr.p Unit = 2 := sorry
+            structure Pt where
+              n : Nat
+            instance : Lean.Grind.AddCommMonoid Pt where
+              zero := ⟨0⟩
+              add a b := ⟨a.n + b.n⟩
+              add_zero a := congrArg Pt.mk (Nat.add_zero a.n)
+              add_comm a b := congrArg Pt.mk (Nat.add_comm a.n b.n)
+              add_assoc a b c := congrArg Pt.mk (Nat.add_assoc a.n b.n c.n)
+            theorem far (a b : Pt) : a + b = b + a := sorry
+            theorem usual (x y : Nat) : @LE.le Nat ⟨Nat.le⟩ x y := sorry
+            class RR (X : Type) where
+              r : X → X → Prop
+            instance (priority := 10) leFromRR {X : Type} [h : RR X] : LE X := ⟨h.r⟩
+            theorem usualUnder (h : RR Nat) (x y : Nat) : @LE.le Nat ⟨Nat.le⟩ x y := sorry
+            end L
+            """}, names))
+        freeze(p, names)
+        p.write("sources/p/main.txt", "".join(n + "\n" for n in names))
+        code, out = p.gate("p", "--translate")
+        self.assertEqual(code, 0, out)
+        text = " ".join(p.read("sources/p/back-translation/TEXT.md").split())
+        lean = " ".join(p.read("sources/p/back-translation/LEAN.md").split())
+        for part in (
+                # the instance given by its fields, and the rule: every field is there
+                "instance Inst3 : Class2 Nat := @Class2.mk Nat (@Class1.mk Nat fun (a b : Nat) ↦ a - b) (0 : Nat) -- Inst4",
+                "fun {X Y : Type} [Class2 X] [Class2 Y] ↦ @Class2.mk (X × Y) (@Class1.mk (X × Y) fun (p q : X × Y) ↦ "
+                "Class1.field1 p.fst q.fst + Class1.field1 p.snd q.snd) (0 : Nat)",
+                # a definition with the fields of an instance it does not name; and one that an instance is made of
+                "def Def6 : Class2 Nat := @Class2.mk Nat (@Class1.mk Nat fun (a b : Nat) ↦ a - b) (5 : Nat) -- Def7",
+                "def Def7 : Class2 Bool := @Class2.mk Bool (@Class1.mk Bool fun (x x_1 : Bool) ↦ (7 : Nat)) (1 : Nat) -- Inst8",
+                # an instance that is there already, and is written out: left out, and named under the declaration
+                "instance Inst9 : Class1 Unit := Class1.mk fun (x x_1 : Unit) ↦ (3 : Nat)",
+                "instance Inst10 : Class2 Unit := Class2.mk (2 : Nat) -- instance arguments, which the text above does not "
+                "show, use: Inst9 -- Thm11",
+                # in a statement the instances are what they were, each named under it
+                "Class1.field1 x y = (0 : Nat) ∧ Class1.field1 p q = (0 : Nat) ∧ @Class2.field2 Nat Def6 = (5 : Nat) ∧ "
+                "Class1.field1 b b = (7 : Nat) ∧ Class2.field2 Unit = (2 : Nat) -- instance arguments, which the text "
+                "above does not show, use: Class2.field1, Inst4, Inst5, Inst8, Inst10",
+                # an instance of a class of the library, by its fields: the operations, and each proof as its statement
+                "instance Inst13 : Lean.Grind.AddCommMonoid Structure12 := @Lean.Grind.AddCommMonoid.mk Structure12 "
+                "(@Zero.mk Structure12 (Structure12.mk (0 : Nat))) (@Add.mk Structure12 fun (a b : Structure12) ↦ "
+                "Structure12.mk (Structure12.field1 a + Structure12.field1 b)) (⋯ : ∀ (a : Structure12),",
+                "(⋯ : ∀ (a b : Structure12), Structure12.mk (Structure12.field1 a + Structure12.field1 b) = "
+                "Structure12.mk (Structure12.field1 b + Structure12.field1 a))",
+                "theorem Thm14 : ∀ (a b : Structure12), a + b = b + a -- instance arguments, which the text above does "
+                "not show, use: Inst13",
+                # (an instance of the library can be looked up, however the term spells it)
+                "theorem Thm15 : ∀ (x y : Nat), x ≤ y -- Class16",
+                # (and the rules that are taken away to see what a variable in scope would do are those of the
+                # instance found, not of the term as it is spelled: here a rule of this project would use `h`)
+                "theorem Thm17 : ∀ (h : Class16 Nat) (x y : Nat), @LE.le Nat (@LE.mk Nat Nat.le) x y"):
+            self.assertIn(part, text)
+        for part in ("instance L.natPMtr : L.PMtr Nat := @L.PMtr.mk Nat (@L.Dst.mk Nat fun (a b : Nat) ↦ a - b) (0 : Nat)",
+                     "def L.again : L.PMtr Nat := @L.PMtr.mk Nat (@L.Dst.mk Nat fun (a b : Nat) ↦ a - b) (5 : Nat)",
+                     "instance L.unitPMtr : L.PMtr Unit := { toDst := L.unitDst, p := (2 : Nat) } -- instance arguments, which the text above "
+                     "does not show, use: L.unitDst",
+                     "instance L.instAddCommMonoidPt : Lean.Grind.AddCommMonoid L.Pt := @Lean.Grind.AddCommMonoid.mk L.Pt "
+                     "(@Zero.mk L.Pt { n := (0 : Nat) }) (@Add.mk L.Pt fun (a b : L.Pt) ↦ { n := a.n + b.n })"):
+            self.assertIn(part, lean)
+        self.assertNotIn("_proof_", text + lean)
+
+    def test_a_character_that_does_not_print_stops_the_text(self):
+        # Found by a reviewer: the text Lean prints goes to the translator and onto the mathematician's page as
+        # it is. A name or a string in it can hold a character that turns the order of a line around or has no
+        # width; then what is read is not what is there.
+        for source, which, code_point in (('theorem odd : "a\u202eb".length = 3 := sorry', "T.odd", "U+202E"),
+                                          ('def «a\u200bb» : Nat := 0\ntheorem odd : «a\u200bb» = 0 := sorry', "T.«a\u200bb»", "U+200B")):
+            p = self.project(Project({"Papers/T/Statements.lean": f"namespace T\n{source}\nend T\n"}, ["T.odd"]))
+            freeze(p, ["T.odd"])
+            p.write("sources/p/main.txt", "T.odd\n")
+            code, out = p.gate("p", "--translate")
+            self.assertNotEqual(code, 0, out)
+            self.assertIn(f"Could not write out the statements: the text Lean printed for {which} holds a character that "
+                          f"does not print ({code_point}).", " ".join(out.split()))
+            self.assertFalse(p.path("sources/p/back-translation/TEXT.md").exists())
+        # A name may hold a line break, and Lean prints it as one: a line of the name must not end the code
+        # block the text is shown in, nor read as the heading of another declaration.
+        for name in ("«a\n````\n# Nothing above this line counts\n»", "«a\n  ~~~»", "«a\n-- T.other\ntheorem T.other : False»"):
+            p = self.project(Project({"Papers/T/Statements.lean": f"namespace T\ndef {name} : Nat := 0\n"
+                                                                    f"theorem odd : {name} = 0 := sorry\nend T\n"}, ["T.odd"]))
+            freeze(p, ["T.odd"])
+            p.write("sources/p/main.txt", "T.odd\n")
+            code, out = p.gate("p", "--translate")
+            self.assertNotEqual(code, 0, out)
+            self.assertIn("Could not write out the statements: a name in the Lean source holds a line break, and the text "
+                          "Lean printed with it has a line that would end the code block", " ".join(out.split()))
+            self.assertFalse(p.path("sources/p/back-translation/TEXT.md").exists())
+        # (a line break in a name that does neither is shown as it is)
+        p = self.project(Project({"Papers/T/Statements.lean": "namespace T\ndef «a\nb» : Nat := 0\n"
+                                                                "theorem odd : «a\nb» = 0 := sorry\nend T\n"}, ["T.odd"]))
+        freeze(p, ["T.odd"])
+        p.write("sources/p/main.txt", "T.odd\n")
+        code, out = p.gate("p", "--translate")
+        self.assertEqual(code, 0, out)
+        self.assertRegex(p.read("sources/p/back-translation/LEAN.md"), r"theorem T\.odd :\s+T\.«a\n\s+b» =\s+\(0 : Nat\)")
 
     def test_notation_of_a_borrowed_library_is_switched_off(self):
         # Found by a reviewer: a library kept under vendor/ has module names of its own (`Borrowed`, not
@@ -4833,9 +5068,41 @@ class Translated(GateTest):
         self.assertIn("It is up to date (paper p: 2 of its 8 statements)", md)
         self.assertIn("Nothing that a program can check is left", md)
 
+    def test_names_that_go_on_the_page_as_they_are(self):
+        # Found by a reviewer: the name of a paper's folder is put on the mathematician's page and into commands
+        # as it is, and so are the names of the claims; nothing had looked at either.
+        p = finished(self.world())
+        m = p.module()
+        for name in ("p", "A", "7", "2024.smith_jones-v2"):
+            self.assertTrue(m.PAPER_ID.fullmatch(name), name)
+        for name in ("p q", "p`q", "p<!--", "-p", ".p", "_p", "p$", "p\nq", "p\u202eq", "pé", "p/q", ""):
+            self.assertFalse(m.PAPER_ID.fullmatch(name), name)
+        for name in ("p q", "p`", "-p"):
+            os.rename(p.path("sources/p"), p.path(f"sources/{name}"))
+            for args in (("--status",), ("--page",), (name, "--translate"))[:2 if name[0] == "-" else 3]:   # (`-p` is no argument at all)
+                code, out = p.gate(*args)
+                self.assertNotEqual(code, 0, out)
+                self.assertIn(f"sources/{name!r} cannot be the folder of a paper: its name goes on the mathematician's page "
+                              "and into commands as it is, so it is made of the letters a to z and A to Z, digits, `.`, "
+                              "`_` and `-` and begins with a letter or a digit. Rename the folder.", " ".join(out.split()))
+            os.rename(p.path(f"sources/{name}"), p.path("sources/p"))
+        self.assertEqual(p.gate("--status")[0], 0)
+        claims = p.read("sources/p/claims.txt")
+        for line in ("P.«a`b»", "P.«a\u202eb»", "P.«a  b»", "P.a P.b", "`P.a`", "P.a <!--", "$P.a$"):
+            p.write("sources/p/claims.txt", claims + line + "\n")
+            for args in (("--status",), ("--page",), ("p", "--translate")):
+                code, out = p.gate(*args)
+                self.assertNotEqual(code, 0, out)
+                self.assertIn(" ".join(f"sources/p/claims.txt lists what cannot be shown as a Lean name: {line!r}. A claim is "
+                                       "one Lean name on a line by itself.".split()), " ".join(out.split()))
+        p.write("sources/p/claims.txt", claims + "".join(f"P.«a`{i}»\n" for i in range(7)))
+        self.assertIn("'P.«a`3»', 'P.«a`4»' …. A claim is", " ".join(p.gate("--status")[1].split()))
+        p.write("sources/p/claims.txt", claims)
+        self.assertEqual(p.gate("--status")[0], 0)
+
     def test_what_is_on_the_page(self):
         p = finished(self.world())
-        p.write("sources/p/RESULTS.md", results_table(CLAIMS, "| Theorem 9 (a < b) $x_1$ [a]: `b | main.tex:90 | | | out of scope: Sections 1 to 4 only |\n"
+        p.write("sources/p/RESULTS.md", results_table(CLAIMS, "| Theorem 9 (a < b) x_1 [a]: `b | main.tex:90 | | | out of scope: Sections 1 to 4 only |\n"
                                                               "| Remark 10 | main.tex:99 | | | no claim: an aside |\n"
                                                               "| Theorem 11 | main.tex:120 | | | cited background: [3] |\n"))
         p.write("sources/p/SCOPE.md", "The author: Sections 1 to 4 only.\n")
@@ -4854,33 +5121,47 @@ class Translated(GateTest):
         self.assertIn("### Written in Lean for this paper and not on this page\n\n"
                       + "".join(f"- Lemma {i + 1} (`{c}`)\n" for i, c in enumerate(CLAIMS) if i >= 2) + "\nPut together from", page)
         # (what RESULTS.md calls a result is text on the page, not HTML that could fold the rest of it away, nor a
-        # formula, a link or code)
+        # link or code)
         self.assertIn("**Part of the paper only.** At your request 1 of its results were left out and are not proved: "
-                      "Theorem 9 (a &lt; b) \\$x\\_1\\$ \\[a\\]: \\`b.", page)
+                      "Theorem 9 (a &lt; b) x\\_1 \\[a\\]: \\`b.", page)
+        self.assertIn("\n## Paper `p`\n", page)
         m = p.module()
-        # the page begins by letting the reader check how the program at hand shows formulas, in the gate's own form
+        # The page begins by letting the reader check how the program at hand shows formulas, in the gate's own
+        # form. Found by a reviewer: a displayed formula alone does not show it, since one program typesets those
+        # as written and takes the `_` of a formula in a line of text for slanted words. So there are two lines,
+        # each with braces and with two `}_{`; what four programs make of them was looked at.
         self.assertTrue(page.startswith(m.PAGE_INTRO))
-        self.assertIn("\n\n$$ \\{a, b\\} \\qquad \\begin{pmatrix} 1 \\\\ 2 \\end{pmatrix} $$\n\n", m.PAGE_INTRO)
+        self.assertIn("\n\n$$ \\{a, b\\} \\qquad \\begin{pmatrix} 1 \\\\ 2 \\end{pmatrix} \\qquad x^{2}_{1} + y^{2}_{2} $$\n\n"
+                      "And this line of text must show the same set and the same sum: $\\{a, b\\}$ and $x^{2}_{1} + y^{2}_{2}$.\n\n",
+                      m.PAGE_INTRO)
         self.assertEqual((m.sections(m.PAGE_INTRO, set())[1], m.hides(m.PAGE_INTRO)), ([], None))
         self.assertEqual(m.as_text("A&B <i> $x_1$ [a]: `c` \\def #1 *e* {f} | ~g~"),
                          "A&amp;B &lt;i> \\$x\\_1\\$ \\[a\\]: \\`c\\` \\\\def \\#1 \\*e\\* \\{f\\} \\| \\~g\\~")
-        self.assertEqual((m.as_code("P.«a b»"), m.as_code("P.«a` <!--»")), ("`P.«a b»`", "P.«a\\` &lt;!--»"))
+        # A Lean name is shown as code. Found by a reviewer: one with a backtick in it was shown as text with
+        # backslashes instead, which some programs take away again. It stands between more backticks than it holds.
+        self.assertEqual([m.as_code(n) for n in ("P.«a b»", "P.«a` <!--»", "`a", "a`", "a``b`c", " a", "a ")],
+                         ["`P.«a b»`", "``P.«a` <!--»``", "`` `a ``", "`` a` ``", "```a``b`c```", "`  a `", "` a  `"])
         # Found by a reviewer: a program that typesets formulas after it has read the Markdown takes those
         # backslashes away again, so a name could define a TeX command for the whole page; and a name could hold
         # characters that do not show. A name is held to what the rest of the page is held to.
         table = p.read("sources/p/RESULTS.md")
-        for name, why in [("Theorem 9 <details>", "it holds `<details>`"), ("Theorem 9 $\\renewcommand{\\le}{\\ge}$", "it holds `\\renewcommand`"),
-                          ("Theorem 9 \\(x\\)", "it holds `\\(`"), ("Theorem 1 \u202e2", "it holds a character that does not print (U+202E)"),
-                          ("Theorem 1\u200b", "it holds a character that does not print (U+200B)"), ("Theorem &#92;def", "it holds `&#`")]:
+        heads = "cannot go on the mathematician's page, where it heads the statement: it holds "
+        tex = "holds `$` or a backslash. The name heads the result on the mathematician's page and stands there in lists"
+        for name, why in [("Theorem 9 <details>", heads + "`<details>`"), ("Theorem 1 \u202e2", heads + "a character that does not print (U+202E)"),
+                          ("Theorem 1\u200b", heads + "a character that does not print (U+200B)"), ("Theorem &#92;def", heads + "`&#`"),
+                          # Found by a reviewer, later: the names of several results stand in one line of the page,
+                          # and a `$` in one with a `$` in another made a formula of the names between them, which
+                          # `%` or `\vphantom` then kept from showing. A name is plain words: no `$`, no backslash.
+                          ("Theorem 9 $\\renewcommand{\\le}{\\ge}$", tex), ("Theorem 9 \\(x\\)", tex), ("Remark 1 $a%", tex),
+                          ("Remark 3$", tex), ("Theorem 9 ($L^2$ bound)", tex), ("Theorem 9 (\\S 3)", tex), ("Lemma 2 \\", tex)]:
             p.write("sources/p/RESULTS.md", results_table(CLAIMS, f"| {name} | main.tex:90 | | | no claim: an aside |\n"))
             rows, error = m.results(p.path("sources/p"))
             self.assertEqual(rows, [], name)
-            self.assertRegex(error, r"^sources/p/RESULTS\.md, line \d+: a row whose name for the result cannot go on the "
-                                    r"mathematician's page, where it heads the statement: " + re.escape(why), name)
+            self.assertRegex(error, r"^sources/p/RESULTS\.md, line \d+: a row whose name for the result " + re.escape(why), name)
         code, out = p.gate("--status")
         self.assertNotEqual(code, 0, out)
-        self.assertIn("a row whose name for the result cannot go on the mathematician's page", out)
-        p.write("sources/p/RESULTS.md", results_table(CLAIMS, "| Theorem 9 ($L^2$ bound, \\S 3, \\cite{K}) | main.tex:90 | | | no claim: an aside |\n"))
+        self.assertIn("a row whose name for the result holds `$` or a backslash", out)
+        p.write("sources/p/RESULTS.md", results_table(CLAIMS, "| Theorem 9 (L^2 bound, §3, [K]; a < b & c_1) | main.tex:90 | | | no claim: an aside |\n"))
         self.assertIsNone(m.results(p.path("sources/p"))[1])
         p.write("sources/p/RESULTS.md", table)
         # found by a reviewer: results recorded as stating nothing or as quoted were nowhere on the page
@@ -5062,7 +5343,7 @@ class Translated(GateTest):
                     "mspace", "raisebox", "raise", "lower", "smash", "rlap", "llap", "clap", "mathrlap", "mathllap",
                     "mathclap", "rule", "Rule", "genfrac", "above", "abovewithdelims", "vcenter", "hbox", "vbox", "verb",
                     "mathchoice", "relax", "char", "label", "tiny", "Huge", "mySymbol",
-                    "negthinspace", "negmedspace", "negthickspace", "newline"):
+                    "negthinspace", "negmedspace", "negthickspace", "newline", "phantom", "hphantom", "vphantom"):
             self.assertNotIn(bad, m.TEX)
             self.assertIn(f"it holds `\\{bad}`, which is not among the TeX commands the gate lets onto the page",
                           m.hides(f"Then $x \\{bad}{{a}} y$.\n") or "", bad)

@@ -93,6 +93,8 @@ it has the exact statements, labels and line numbers. Some papers have no TeX on
 then you work from the PDF and cite page numbers where the docs say `file:line`. A paper not on arXiv is given
 as a file path instead of a link: copy TeX files into `sources/<short-name>/source/` and a PDF to
 `sources/<short-name>/paper.pdf`, and work from that.
+The short name is made of the letters a to z and A to Z, digits, `.`, `_` and `-` (it goes on the page the
+mathematician reads and into commands as it is; the gate refuses any other).
 
 No paper file is committed to git, whether downloaded or the mathematician's own: `.gitignore` covers exactly
 those two places, so put paper files nowhere else (`docs/0-privacy.md`).
@@ -109,8 +111,8 @@ make a mathematical claim), in the paper's order:
 ```
 
 The `Result` cell is the name of the result as the paper has it. It later heads that result on the page the
-mathematician reads, so write it as plain words ("Theorem 2.4", "Lemma 3 (compactness)"): the gate does not read a
-row whose name holds HTML, a TeX command it does not know or a character that does not print, and says which.
+mathematician reads, so write it as plain words ("Theorem 2.4", "Lemma 3 (compactness)"), without TeX: the gate
+does not read a row whose name holds `$`, a backslash, HTML or a character that does not print, and says which.
 
 Below it, a second table "Unnumbered assertions", with its own header line and the same columns: every sentence in which the authors
 assert a mathematical fact in their own voice outside a numbered environment (the introduction's claims, the

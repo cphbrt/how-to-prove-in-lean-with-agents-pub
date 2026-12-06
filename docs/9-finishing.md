@@ -270,8 +270,11 @@ or to a definition under it in between makes the gate ask for it again.
    displayed formula in any form but the one above (one line, alone between two empty lines: the one form
    that the programs tried, among them VS Code's preview and the GitHub website, all take for the same
    formula), a line of the form `[name]: …` (shown by no program: it is taken for the target of a link), and
-   characters that do not print. The names of the results in `RESULTS.md` head the entries of the page and
-   are held to the same rules, where that file is read. Never edit the page: the gate
+   characters that do not print. Whatever else goes on the page is held to plain forms where it is read: the
+   names of the results in `RESULTS.md` (plain words, no `$`, no backslash), the names of the claims (no
+   backtick, no character that does not print), the name of the paper's folder (letters, digits, `.`, `_`,
+   `-`), and the text Lean printed (no character that does not print, and no name with a line break in it
+   that would end the code block the text is shown in). Never edit the page: the gate
    compares it with what it would write, and `tools/progress.py` rewrites it whenever the paper's list of
    results changes. If a statement changes, the page says, until the new translation is on file, that there is
    nothing to read at present, so the author is never shown a translation of statements that are no longer the
@@ -285,7 +288,7 @@ or to a definition under it in between makes the gate ask for it again.
    against the paper now is the cheapest moment to catch a wrong statement, and that the work goes on
    meanwhile; and that the page is to be opened in a program that typesets its formulas correctly (the
    Markdown preview of VS Code does; the GitHub website drops braces and row breaks from formulas), which the
-   line of formulas at the top of the page lets them check. When the statements on it have changed, tell them in one sentence that the page is new and which
+   two lines of formulas at the top of the page let them check. When the statements on it have changed, tell them in one sentence that the page is new and which
    entries changed or were added: they may have read the old one. Do not wait for an answer. If they report a
    difference, it is a statement-review finding of the highest priority.
 
